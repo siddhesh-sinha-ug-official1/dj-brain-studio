@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://djbrain.dev/schemas/mix_project_v1.schema.json",
+  "title": "MixProject v1",
+  "description": "Portable 4-deck DJ timeline project schema. timeline_start_sec is the sole clip placement SSOT; clip_t_sec is timeline-elapsed seconds.",
+  "type": "object",
+  "required": ["schema_version", "project_id", "title", "sample_rate", "bpm_nominal", "clips"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "project_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "sample_rate": { "type": "integer", "enum": [44100, 48000] },
+    "bpm_nominal": { "type": "number", "exclusiveMinimum": 20, "maximum": 300 },
+    "created_utc": { "type": "string" },
+    "notes": { "type": "string", "maxLength": 4096 },
+    "master": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gain_db": { "type": "number", "minimum": -60, "maximum": 12 },
+        "limiter_ceiling_dbtp": { "type": "number", "minimum": -12, "maximum": -0.1 }
+      }
+    },
+    "tracks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["track_id", "library_relative_path", "duration_sec"],
+        "additionalProperties": false,
+        "properties": {
+          "track_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "sha256_16": { "type": "string", "pattern": "^[0-9a-fA-F]{16}$" },
+          "library_relative_path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "title": { "type": "string", "maxLength": 256 },
+          "artist": { "type": "string", "maxLength": 256 },
+          "bpm": { "type": "number", "exclusiveMinimum": 20, "maximum": 300 },
+          "camelot_key": { "type": "string", "maxLength": 8 },
+          "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+          "hot_cues": {
+            "type": "object",
+            "additionalProperties": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "clips": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "clip_id",
+          "track_id",
+          "deck",
+          "timeline_start_sec",
+          "source_in_sec",
+          "source_out_sec"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "clip_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "track_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "deck": { "type": "integer", "minimum": 0, "maximum": 3 },
+          "timeline_start_sec": { "type": "number", "minimum": 0 },
+          "source_in_sec": { "type": "number", "minimum": 0 },
+          "source_out_sec": { "type": "number", "exclusiveMinimum": 0 },
+          "key_lock": { "type": "boolean", "default": true },
+          "key_shift_semitones": { "type": "number", "minimum": -12, "maximum": 12, "default": 0 },
+          "rate_curve": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["clip_t_sec", "rate"],
+              "additionalProperties": false,
+              "properties": {
+                "clip_t_sec": { "type": "number", "minimum": 0 },
+                "rate": { "type": "number", "minimum": 0.25, "maximum": 4.0 }
+              }
+            }
+          },
+          "band_trim_16_db": {
+            "type": "array",
+            "minItems": 16,
+            "maxItems": 16,
+            "items": { "type": "number", "minimum": -24, "maximum": 12 }
+          },
+          "automation": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["clip_t_sec", "param", "value"],
+              "additionalProperties": false,
+              "properties": {
+                "clip_t_sec": { "type": "number", "minimum": 0 },
+                "param": {
+                  "type": "string",
+                  "enum": [
+                    "gain_db",
+                    "eq_low_db",
+                    "eq_mid_db",
+                    "eq_high_db",
+                    "hpf_hz",
+                    "lpf_hz",
+                    "echo_wet",
+                    "reverb_wet"
+                  ]
+                },
+                "value": { "type": "number" }
+              }
+            }
+          },
+          "cue_jumps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["trigger_source_sec", "target_slot", "max_fires", "xfade_ms"],
+              "additionalProperties": false,
+              "properties": {
+                "trigger_source_sec": { "type": "number", "minimum": 0 },
+                "target_slot": { "type": "string", "pattern": "^[A-P]$" },
+                "max_fires": { "type": "integer", "minimum": 1, "maximum": 64 },
+                "xfade_ms": { "type": "number", "minimum": 0, "maximum": 2000 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

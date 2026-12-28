@@ -1,0 +1,13 @@
+[package]
+name = "dj-brain-export"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+dj-brain-core = { path = "../dj-brain-core" }
+percent-encoding.workspace = true
+rust_xlsxwriter.workspace = true
+serde.workspace = true
+thiserror.workspace = true

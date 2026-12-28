@@ -1,0 +1,19 @@
+[package]
+name = "dj-brain-dsp"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+dj-brain-core = { path = "../dj-brain-core" }
+flate2.workspace = true
+hound.workspace = true
+lofty.workspace = true
+rayon.workspace = true
+rustfft.workspace = true
+serde.workspace = true
+sha2.workspace = true
+symphonia.workspace = true
+thiserror.workspace = true
+walkdir.workspace = true

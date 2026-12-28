@@ -1,0 +1,13 @@
+name: Commercial License Inquiry
+description: Request closed-source bundling or hosted SaaS licensing outside GNU AGPL-3.0
+labels: ["licensing"]
+body:
+  - type: markdown
+    attributes:
+      value: You can also email `siddhesh.sinha.ug.official1@gmail.com` privately for commercial licensing terms.
+  - type: textarea
+    id: details
+    attributes:
+      label: Use case & distribution model
+    validations:
+      required: true

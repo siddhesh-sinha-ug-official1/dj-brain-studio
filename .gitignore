@@ -1,0 +1,56 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Symbolication / Obfuscation
+app.*.symbols
+app.*.map.json
+
+# Widget Preview related
+.widget_preview/
+
+# Rust native build outputs
+/native/target/
+*.pdb
+
+# Local runtime DBs, caches & audio files
+*.db
+*.db-wal
+*.db-shm
+*.bak
+*.wav
+*.flac
+*.m4a
+*.mp3
+*.aiff
+*.ogg
+*.opus
+*.xlsx
+*.env
+.env.*

@@ -1,0 +1,22 @@
+name: Bug Report
+description: Report a crash, audio glitch, DSP mismatch, or MCP error
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the issue and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: probe
+    attributes:
+      label: Diagnostics (`dj-brain.exe probe`)
+      description: Paste output from `dj-brain.exe probe` (scrub any personal paths first).
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true

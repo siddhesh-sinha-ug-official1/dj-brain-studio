@@ -1,0 +1,20 @@
+[package]
+name = "dj-brain-ffi"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dj_brain_engine"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dj-brain-audio = { path = "../dj-brain-audio" }
+dj-brain-core = { path = "../dj-brain-core" }
+dj-brain-dsp = { path = "../dj-brain-dsp" }
+dj-brain-export = { path = "../dj-brain-export" }
+parking_lot.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+title: "DJ Brain Studio"
+message: "If you use DJ Brain Studio in research, audio engineering, or DJ preparation workflows, please cite it using this metadata."
+type: software
+authors:
+  - given-names: "Siddhesh"
+    family-names: "Sinha"
+    alias: "siddhesh-sinha-ug-official1"
+version: "1.0.0"
+date-released: "2026-12-28"
+license: "AGPL-3.0-only"
+repository-code: "https://github.com/siddhesh-sinha-ug-official1/dj-brain-studio"

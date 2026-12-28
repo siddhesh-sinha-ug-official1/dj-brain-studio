@@ -1,0 +1,13 @@
+[package]
+name = "dj-brain-audio"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpal.workspace = true
+dj-brain-core = { path = "../dj-brain-core" }
+dj-brain-dsp = { path = "../dj-brain-dsp" }
+parking_lot.workspace = true
+thiserror.workspace = true

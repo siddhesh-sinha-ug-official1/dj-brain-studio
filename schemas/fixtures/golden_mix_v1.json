@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "project_id": "golden-mix-v1",
+  "title": "Synthetic Golden Parity Fixture",
+  "sample_rate": 44100,
+  "bpm_nominal": 128.0,
+  "created_utc": "2026-01-01T00:00:00Z",
+  "notes": "Cross-language parity fixture for Python flatten_clips and Dart flattenClips.",
+  "master": {
+    "gain_db": 0.0,
+    "limiter_ceiling_dbtp": -1.0
+  },
+  "tracks": [
+    {
+      "track_id": "trk-a",
+      "sha256_16": "0123456789abcdef",
+      "library_relative_path": "tracks/synth_a.wav",
+      "title": "Synth Pulse A",
+      "artist": "Test Artist",
+      "bpm": 128.0,
+      "camelot_key": "8A",
+      "duration_sec": 64.0,
+      "hot_cues": {
+        "A": 0.0,
+        "B": 8.0,
+        "D": 16.0,
+        "G": 48.0
+      }
+    },
+    {
+      "track_id": "trk-b",
+      "sha256_16": "fedcba9876543210",
+      "library_relative_path": "tracks/synth_b.wav",
+      "title": "Synth Pulse B",
+      "artist": "Test Artist",
+      "bpm": 132.0,
+      "camelot_key": "9A",
+      "duration_sec": 64.0,
+      "hot_cues": {
+        "A": 0.0,
+        "D": 16.0,
+        "G": 48.0
+      }
+    }
+  ],
+  "clips": [
+    {
+      "clip_id": "clip-1",
+      "track_id": "trk-a",
+      "deck": 0,
+      "timeline_start_sec": 0.0,
+      "source_in_sec": 0.0,
+      "source_out_sec": 32.0,
+      "key_lock": true,
+      "key_shift_semitones": 0.0,
+      "rate_curve": [
+        { "clip_t_sec": 0.0, "rate": 1.0 },
+        { "clip_t_sec": 10.0, "rate": 1.2 },
+        { "clip_t_sec": 20.0, "rate": 1.2 }
+      ],
+      "automation": [
+        { "clip_t_sec": 0.0, "param": "gain_db", "value": 0.0 },
+        { "clip_t_sec": 12.0, "param": "gain_db", "value": -3.0 },
+        { "clip_t_sec": 16.0, "param": "eq_low_db", "value": -12.0 }
+      ],
+      "cue_jumps": [
+        {
+          "trigger_source_sec": 12.0,
+          "target_slot": "B",
+          "max_fires": 2,
+          "xfade_ms": 20.0
+        }
+      ]
+    },
+    {
+      "clip_id": "clip-2",
+      "track_id": "trk-b",
+      "deck": 1,
+      "timeline_start_sec": 14.0,
+      "source_in_sec": 8.0,
+      "source_out_sec": 40.0,
+      "key_lock": true,
+      "key_shift_semitones": -1.0,
+      "rate_curve": [
+        { "clip_t_sec": 0.0, "rate": 0.969697 }
+      ],
+      "band_trim_16_db": [
+        -3.0, -2.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+         0.0,  0.0,  0.0, 0.0, 0.0, 0.0, 0.5, 0.5
+      ],
+      "automation": [
+        { "clip_t_sec": 0.0, "param": "hpf_hz", "value": 180.0 },
+        { "clip_t_sec": 8.0, "param": "hpf_hz", "value": 20.0 }
+      ]
+    }
+  ]
+}

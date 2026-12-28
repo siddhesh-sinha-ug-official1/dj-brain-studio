@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Commercial License Inquiry
+    url: https://github.com/siddhesh-sinha-ug-official1/dj-brain-studio/issues/new?template=commercial_inquiry.yml
+    about: Request a commercial license for closed-source or SaaS use without AGPL-3.0 obligations.

@@ -1,0 +1,16 @@
+DJ Brain Studio (v1.0.0)
+Copyright (c) 2026 Siddhesh Sinha (@siddhesh-sinha-ug-official1)
+
+This project is dual-licensed under:
+  1. The GNU Affero General Public License v3.0 (AGPL-3.0) — see LICENSE,
+     subject to the User Output Exception in LICENSE-EXCEPTIONS.md; OR
+  2. A separate Commercial License available from the copyright holder
+     (siddhesh.sinha.ug.official1@gmail.com | https://github.com/siddhesh-sinha-ug-official1).
+
+Attribution & Origin Notice for Forks and Derivative Works:
+  Any copy, fork, hosted deployment, or adaptation of DJ Brain Studio's
+  architecture, native DSP/analysis engine, 4-deck audio engine, Set Architect,
+  CLI, MCP server, or Flutter studio interface distributed under AGPL-3.0 MUST
+  preserve this copyright notice, retain prominent attribution to the original
+  DJ Brain Studio project and Siddhesh Sinha (@siddhesh-sinha-ug-official1),
+  and clearly state any modifications made.
