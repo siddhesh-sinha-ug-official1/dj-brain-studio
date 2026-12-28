@@ -34,8 +34,59 @@ pub enum PathError {
     Io(#[from] std::io::Error),
 }
 
+/// Strip a Windows extended-length verbatim drive prefix (`\\?\C:\...` -> `C:\...`).
+/// Leaves `\\?\UNC\...` and `\\.\...` device paths untouched so callers keep rejecting them.
+pub fn strip_win_verbatim_str(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 7
+        && raw.starts_with(r"\\?\")
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+        && (bytes[6] == b'\\' || bytes[6] == b'/')
+    {
+        &raw[4..]
+    } else {
+        raw
+    }
+}
+
+/// Strip a Windows extended-length verbatim drive prefix from a `PathBuf`.
+pub fn strip_win_verbatim_drive(path: PathBuf) -> PathBuf {
+    if let Some(s) = path.to_str() {
+        let stripped = strip_win_verbatim_str(s);
+        if stripped.len() != s.len() {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+fn is_windows_reserved_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    if let Some(rest) = upper.strip_prefix("COM").or_else(|| upper.strip_prefix("LPT")) {
+        return matches!(
+            rest,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        );
+    }
+    false
+}
+
+fn is_invalid_windows_segment(seg: &str) -> bool {
+    seg.chars()
+        .any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+        || seg.ends_with(' ')
+        || seg.ends_with('.')
+        || is_windows_reserved_name(seg)
+}
+
 /// Normalize a portable library-relative path to Unicode NFC + POSIX forward slashes.
-/// Rejects control chars, percent-encoded slashes/backslashes, URI schemes, absolute paths, and `..`.
+/// Rejects control chars, percent-encoded slashes/backslashes, URI schemes, absolute paths,
+/// NTFS ADS (`:`), Windows reserved names, illegal chars, trailing dots/spaces, and `..`.
 pub fn normalize_rel_path(raw: &str) -> Result<String, PathError> {
     if raw.is_empty() {
         return Err(PathError::Empty);
@@ -65,6 +116,9 @@ pub fn normalize_rel_path(raw: &str) -> Result<String, PathError> {
             continue;
         }
         if seg == ".." {
+            return Err(PathError::Traversal(raw.to_string()));
+        }
+        if is_invalid_windows_segment(seg) {
             return Err(PathError::Traversal(raw.to_string()));
         }
         parts.push(seg);
@@ -136,7 +190,8 @@ pub fn resolve_library_path(
 }
 
 /// Validate a user-supplied file or folder path against control chars, encoded separators,
-/// parent traversal (`..`), URI schemes, and Windows UNC/device prefixes (`\\`, `//`).
+/// parent traversal (`..`), NTFS ADS (`:`), Windows reserved names, URI schemes, and UNC/device prefixes.
+/// Accepts Windows verbatim drive prefixes (`\\?\C:\...`) by normalizing them to `C:\...`.
 pub fn validate_safe_file_path(raw: &str) -> Result<PathBuf, PathError> {
     if raw.trim().is_empty() {
         return Err(PathError::Empty);
@@ -148,19 +203,30 @@ pub fn validate_safe_file_path(raw: &str) -> Result<PathBuf, PathError> {
     if lower.contains("%5c") || lower.contains("%2f") || lower.contains("%2e%2e") {
         return Err(PathError::EncodedTraversal(raw.to_string()));
     }
-    if lower.contains("://")
-        || lower.starts_with("concat:")
-        || lower.starts_with("pipe:")
-        || lower.starts_with("http:")
-        || lower.starts_with("https:")
-        || raw.starts_with(r"\\")
-        || raw.starts_with("//")
+    let norm_raw = strip_win_verbatim_str(raw);
+    let norm_lower = norm_raw.to_ascii_lowercase();
+    if norm_lower.contains("://")
+        || norm_lower.starts_with("concat:")
+        || norm_lower.starts_with("pipe:")
+        || norm_lower.starts_with("http:")
+        || norm_lower.starts_with("https:")
+        || norm_raw.starts_with(r"\\")
+        || norm_raw.starts_with("//")
     {
         return Err(PathError::UriForbidden(raw.to_string()));
     }
-    let path = PathBuf::from(raw);
-    if path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(PathError::Traversal(raw.to_string()));
+    let path = PathBuf::from(norm_raw);
+    for comp in path.components() {
+        match comp {
+            Component::ParentDir => return Err(PathError::Traversal(raw.to_string())),
+            Component::Normal(os) => {
+                let s = os.to_string_lossy();
+                if is_invalid_windows_segment(&s) {
+                    return Err(PathError::Traversal(raw.to_string()));
+                }
+            }
+            _ => {}
+        }
     }
     Ok(path)
 }
@@ -319,8 +385,20 @@ mod tests {
         assert!(normalize_rel_path(r"C:\Windows\system32\x.wav").is_err());
         assert!(normalize_rel_path("bad\0name.wav").is_err());
         assert!(validate_safe_file_path(r"\\attacker\share\x.wav").is_err());
+        assert!(validate_safe_file_path(r"\\?\UNC\attacker\share\x.wav").is_err());
         assert!(validate_safe_file_path("//attacker/share/x.wav").is_err());
         assert!(validate_safe_file_path("foo/../bar.csv").is_err());
         assert!(validate_safe_file_path("foo%2fbar.csv").is_err());
+        assert!(validate_safe_file_path(r"C:\out\mix.wav:ads").is_err());
+        assert_eq!(
+            validate_safe_file_path(r"\\?\D:\Music\song.wav").unwrap(),
+            PathBuf::from(r"D:\Music\song.wav")
+        );
+        assert!(normalize_rel_path("notes.txt:hidden.wav").is_err());
+        assert!(normalize_rel_path("CON.wav").is_err());
+        assert!(normalize_rel_path("album/NUL.flac").is_err());
+        assert!(normalize_rel_path("COM1.mp3").is_err());
+        assert!(normalize_rel_path("dir. /track.wav").is_err());
+        assert!(normalize_rel_path("dir./track.wav").is_err());
     }
 }

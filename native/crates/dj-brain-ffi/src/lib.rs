@@ -4,9 +4,10 @@
 use dj_brain_audio::{AudioEngine, DeckAudioMeta, MAX_DECKS};
 use dj_brain_core::{
     MixProject, StudioConfig, atomic_write_bytes, compute_sonic_dna, count_tracks, generate_set,
-    import_legacy_dj_brain_db, load_config, load_taste_ratings, load_tracks, load_waveform_blob,
-    open_studio_db, save_config, save_taste_rating, score_palette_preferences, score_transition,
-    select_palette_candidates, update_track_grid, validate_mix_project, validate_safe_file_path,
+    import_legacy_dj_brain_db, install_mcp_client, load_config, load_taste_ratings, load_tracks,
+    load_waveform_blob, open_studio_db, save_config, save_taste_rating, score_palette_preferences,
+    score_transition, select_palette_candidates, update_track_grid, validate_mix_project,
+    validate_safe_file_path,
 };
 use dj_brain_dsp::{
     audition_merge, audition_merge_with_preview, render_mix_project, scan_library_folder,
@@ -894,6 +895,42 @@ impl DjBrainEngine {
                 self.audio.lock().stop_audition();
                 Ok(json!({ "ok": true }))
             }
+            "install_mcp" => {
+                let client = req
+                    .get("client")
+                    .and_then(Value::as_str)
+                    .unwrap_or("antigravity");
+                let dry_run = req
+                    .get("dry_run")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let use_db = req.get("use_db").and_then(Value::as_bool).unwrap_or(false);
+                let exe_name = if cfg!(target_os = "windows") {
+                    "dj-brain.exe"
+                } else {
+                    "dj-brain"
+                };
+                let beside = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.join(exe_name)));
+                let fallback = PathBuf::from("native/target/release").join(exe_name);
+                let raw_cli = beside
+                    .filter(|p| p.is_file())
+                    .or_else(|| fallback.is_file().then_some(fallback))
+                    .ok_or_else(|| {
+                        format!("{exe_name} not found beside studio executable")
+                    })?;
+                let cli_exe = dj_brain_core::strip_win_verbatim_drive(
+                    raw_cli.canonicalize().map_err(|e| e.to_string())?,
+                );
+                let db_opt = if use_db { Some(self.db_path()) } else { None };
+                let reports =
+                    install_mcp_client(client, &cli_exe, db_opt.as_deref(), dry_run, None)?;
+                if !dry_run {
+                    self.set_status(format!("Connected dj-brain MCP to {client}"));
+                }
+                Ok(json!({ "ok": true, "reports": reports }))
+            }
             "export_library" => {
                 let fmt = req.get("format").and_then(Value::as_str).ok_or("Missing format")?;
                 let out_raw = req.get("out_path").and_then(Value::as_str).ok_or("Missing out_path")?;
@@ -983,7 +1020,10 @@ pub unsafe extern "C" fn djbrain_last_error(out_buf: *mut u8, out_cap: u32) -> u
         let bytes = msg.as_bytes();
         let len = bytes.len();
         if !out_buf.is_null() && out_cap > 0 {
-            let copy_n = len.min(out_cap as usize - 1);
+            let mut copy_n = len.min(out_cap as usize - 1);
+            while copy_n > 0 && !msg.is_char_boundary(copy_n) {
+                copy_n -= 1;
+            }
             unsafe {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, copy_n);
                 *out_buf.add(copy_n) = 0;

@@ -38,7 +38,7 @@ DJ Brain Studio is dual-licensed under GNU AGPL-3.0 (subject to the User Output 
 | `vector_math` | `2.4.4` | See pub.dev / Flutter SDK |
 | `vm_service` | `15.4.0` | See pub.dev / Flutter SDK |
 
-## Rust Crates (333)
+## Rust Crates (338)
 
 | Crate | Version | SPDX License | Repository |
 | :--- | :--- | :--- | :--- |
@@ -289,9 +289,12 @@ DJ Brain Studio is dual-licensed under GNU AGPL-3.0 (subject to the User Output 
 | `tinystr` | `0.8.5` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |
 | `tinyvec` | `1.13.3` | `Zlib OR Apache-2.0 OR MIT` | https://github.com/Lokathor/tinyvec |
 | `tokio` | `1.55.1` | `MIT` | https://github.com/tokio-rs/tokio |
+| `toml_datetime` | `0.6.11` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
 | `toml_datetime` | `1.1.3+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| `toml_edit` | `0.22.27` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
 | `toml_edit` | `0.25.22+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
 | `toml_parser` | `1.1.7+spec-1.1.0` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
+| `toml_write` | `0.1.2` | `MIT OR Apache-2.0` | https://github.com/toml-rs/toml |
 | `tracing` | `0.1.45` | `MIT` | https://github.com/tokio-rs/tracing |
 | `tracing-attributes` | `0.1.32` | `MIT` | https://github.com/tokio-rs/tracing |
 | `tracing-core` | `0.1.37` | `MIT` | https://github.com/tokio-rs/tracing |
@@ -353,6 +356,7 @@ DJ Brain Studio is dual-licensed under GNU AGPL-3.0 (subject to the User Output 
 | `windows_x86_64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
 | `windows_x86_64_msvc` | `0.42.2` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
 | `windows_x86_64_msvc` | `0.52.6` | `MIT OR Apache-2.0` | https://github.com/microsoft/windows-rs |
+| `winnow` | `0.7.15` | `MIT` | https://github.com/winnow-rs/winnow |
 | `winnow` | `1.0.5` | `MIT` | https://github.com/winnow-rs/winnow |
 | `wit-bindgen` | `0.57.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | https://github.com/bytecodealliance/wit-bindgen |
 | `writeable` | `0.6.4` | `Unicode-3.0` | https://github.com/unicode-org/icu4x |

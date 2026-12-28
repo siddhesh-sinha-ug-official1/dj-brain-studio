@@ -2,6 +2,7 @@ pub mod analyzer;
 pub mod decoder;
 pub mod mixer;
 pub mod scanner;
+pub mod zip_extract;
 
 pub use analyzer::{ANALYSIS_SR, Biquad, HOP_ONSET, HOP_SAMPLES, analyze_track, measure_loudness};
 pub use decoder::{
@@ -13,6 +14,9 @@ pub use mixer::{
     render_mix_project, wsola_stretch_stereo,
 };
 pub use scanner::{ScanReport, make_track_id, scan_library_folder};
+pub use zip_extract::{
+    MAX_SINGLE_FILE_BYTES, MAX_TOTAL_BYTES, MAX_ZIP_FILES, ZipExtractReport, extract_audio_zip,
+};
 
 #[cfg(test)]
 mod tests {
@@ -114,6 +118,98 @@ mod tests {
                 bundle.summary.first_beat_sec
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn build_test_zip(zip_path: &Path, entries: &[(&str, &[u8], u16)]) {
+        use flate2::Compression;
+        use flate2::write::DeflateEncoder;
+        use std::io::Write;
+        let mut out = Vec::<u8>::new();
+        let mut cd = Vec::<u8>::new();
+        for &(name, raw, method) in entries {
+            let local_off = out.len() as u32;
+            let comp = if method == 8 {
+                let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+                enc.write_all(raw).unwrap();
+                enc.finish().unwrap()
+            } else {
+                raw.to_vec()
+            };
+            let nb = name.as_bytes();
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&method.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(nb);
+            out.extend_from_slice(&comp);
+
+            cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&method.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&local_off.to_le_bytes());
+            cd.extend_from_slice(nb);
+        }
+        let cd_off = out.len() as u32;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(zip_path, out).unwrap();
+    }
+
+    #[test]
+    fn scans_zip_archive_and_blocks_zip_slip_and_macosx() {
+        let dir = std::env::temp_dir().join(format!("djbrain-zip-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("drop");
+        std::fs::create_dir_all(&sub).unwrap();
+        let wav_p = dir.join("ok.wav");
+        write_synth_wav(&wav_p, 44100, 3.0, 220.0, 128.0);
+        let wav_bytes = std::fs::read(&wav_p).unwrap();
+
+        let zip_p = sub.join("pack.zip");
+        build_test_zip(
+            &zip_p,
+            &[
+                ("album/song.wav", &wav_bytes, 8),
+                ("__MACOSX/._junk.wav", &wav_bytes, 8),
+                ("../../evil.wav", &wav_bytes, 0),
+                ("notes.txt", b"hello", 0),
+            ],
+        );
+
+        let db_p = dir.join("studio.db");
+        let rep = scan_library_folder(&zip_p, &db_p, -9.0, false, None, |_, _, _, _| {}).unwrap();
+        assert_eq!(rep.total_found, 1);
+        assert_eq!(rep.errors, 0);
+        assert!(!dir.join("evil.wav").exists());
+        assert!(!dir.parent().unwrap().join("evil.wav").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

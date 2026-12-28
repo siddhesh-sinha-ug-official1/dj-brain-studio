@@ -211,6 +211,7 @@ struct SharedState {
     fx_beats_bits: AtomicU32,
     fx_wet_bits: AtomicU32,
     // Timeline live playback
+    timeline_gen: AtomicU64,
     timeline_loaded: AtomicBool,
     timeline_playing: AtomicBool,
     timeline_pos_bits: AtomicU64,
@@ -248,6 +249,7 @@ impl SharedState {
             fx_mode: AtomicU8::new(0),
             fx_beats_bits: AtomicU32::new(1.0_f32.to_bits()),
             fx_wet_bits: AtomicU32::new(0.35_f32.to_bits()),
+            timeline_gen: AtomicU64::new(0),
             timeline_loaded: AtomicBool::new(false),
             timeline_playing: AtomicBool::new(false),
             timeline_pos_bits: AtomicU64::new(0.0_f64.to_bits()),
@@ -521,13 +523,20 @@ impl AudioEngine {
         library_root: std::path::PathBuf,
     ) -> Result<(), String> {
         dj_brain_core::validate_mix_project(&project)?;
+        let generation = self.shared.timeline_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let shared = Arc::clone(&self.shared);
         std::thread::Builder::new()
             .name("djbrain-timeline-load".to_string())
             .spawn(move || {
                 let sr = shared.sample_rate.load(Ordering::Relaxed).max(8000);
                 if let Ok(prog) = build_timeline_program(&project, &library_root, sr) {
-                    if shared.shutdown.load(Ordering::Relaxed) {
+                    if shared.shutdown.load(Ordering::Relaxed)
+                        || shared.timeline_gen.load(Ordering::Acquire) != generation
+                    {
+                        return;
+                    }
+                    let mut pending = shared.timeline_pending.lock();
+                    if shared.timeline_gen.load(Ordering::Acquire) != generation {
                         return;
                     }
                     shared
@@ -535,7 +544,7 @@ impl AudioEngine {
                         .store((prog.duration_sec as f32).to_bits(), Ordering::Relaxed);
                     shared.timeline_pos_bits.store(0.0_f64.to_bits(), Ordering::Relaxed);
                     shared.timeline_playing.store(false, Ordering::Release);
-                    *shared.timeline_pending.lock() = Some(Some(Arc::new(prog)));
+                    *pending = Some(Some(Arc::new(prog)));
                     shared.timeline_loaded.store(true, Ordering::Release);
                 }
             })
@@ -548,6 +557,7 @@ impl AudioEngine {
             return;
         }
         let slot = &self.shared.decks[deck];
+        slot.load_gen.fetch_add(1, Ordering::AcqRel);
         slot.playing.store(false, Ordering::Release);
         slot.loaded.store(false, Ordering::Release);
         slot.loading.store(false, Ordering::Release);
@@ -832,12 +842,14 @@ impl AudioEngine {
     // --- Live Arrangement Timeline controls ---
 
     pub fn install_timeline_program(&self, prog: TimelineProgram) {
+        self.shared.timeline_gen.fetch_add(1, Ordering::AcqRel);
+        let mut pending = self.shared.timeline_pending.lock();
         self.shared
             .timeline_dur_bits
             .store((prog.duration_sec as f32).to_bits(), Ordering::Relaxed);
         self.shared.timeline_pos_bits.store(0.0_f64.to_bits(), Ordering::Relaxed);
         self.shared.timeline_playing.store(false, Ordering::Release);
-        *self.shared.timeline_pending.lock() = Some(Some(Arc::new(prog)));
+        *pending = Some(Some(Arc::new(prog)));
         self.shared.timeline_loaded.store(true, Ordering::Release);
     }
 
@@ -991,6 +1003,10 @@ fn load_deck_into_shared(
         frames,
         meta: final_meta.clone(),
     });
+    let mut pending = slot.pending_swap.lock();
+    if shared.shutdown.load(Ordering::Relaxed) || slot.load_gen.load(Ordering::Acquire) != generation {
+        return Ok(());
+    }
     slot.playing.store(false, Ordering::Release);
     slot.playhead_bits.store(0.0_f64.to_bits(), Ordering::Relaxed);
     slot.rate_bits.store(1.0_f32.to_bits(), Ordering::Relaxed);
@@ -1004,7 +1020,7 @@ fn load_deck_into_shared(
         .store(final_meta.first_downbeat_sec.max(0.0).to_bits(), Ordering::Relaxed);
     slot.seek_reset.store(true, Ordering::Release);
     *slot.buffer.lock() = Some(Arc::clone(&loaded));
-    *slot.pending_swap.lock() = Some(Some(loaded));
+    *pending = Some(Some(loaded));
     slot.loaded.store(true, Ordering::Release);
     slot.loading.store(false, Ordering::Release);
 
@@ -1039,23 +1055,24 @@ fn render_sub_block(
     cb.scratch_fx_l[..frames].fill(0.0);
     cb.scratch_fx_r[..frames].fill(0.0);
 
-    // Non-blocking try_lock swaps for Timeline & Audition voices.
-    if let Some(mut g) = shared.timeline_pending.try_lock()
+    // Non-blocking try_lock swaps for Timeline & Audition voices; only swap when retired slot
+    // is empty so large PCM Arcs are never freed inside the real-time audio callback.
+    if let Some(mut ret) = shared.timeline_retired.try_lock()
+        && ret.is_none()
+        && let Some(mut g) = shared.timeline_pending.try_lock()
         && let Some(next_opt) = g.take()
     {
-        if let Some(old) = cb.timeline.active_prog.take()
-            && let Some(mut ret) = shared.timeline_retired.try_lock()
-        {
+        if let Some(old) = cb.timeline.active_prog.take() {
             *ret = Some(old);
         }
         cb.timeline.active_prog = next_opt;
     }
-    if let Some(mut g) = shared.audition_pending.try_lock()
+    if let Some(mut ret) = shared.audition_retired.try_lock()
+        && ret.is_none()
+        && let Some(mut g) = shared.audition_pending.try_lock()
         && let Some(next_opt) = g.take()
     {
-        if let Some(old) = cb.audition_buf.take()
-            && let Some(mut ret) = shared.audition_retired.try_lock()
-        {
+        if let Some(old) = cb.audition_buf.take() {
             *ret = Some(old);
         }
         cb.audition_buf = next_opt;
@@ -1092,12 +1109,12 @@ fn render_sub_block(
     // Step 2: Render all 4 decks.
     for d_idx in 0..MAX_DECKS {
         let slot = &shared.decks[d_idx];
-        if let Some(mut guard) = slot.pending_swap.try_lock()
+        if let Some(mut ret_guard) = slot.retired.try_lock()
+            && ret_guard.is_none()
+            && let Some(mut guard) = slot.pending_swap.try_lock()
             && let Some(next_opt) = guard.take()
         {
-            if let Some(old_buf) = cb.active_bufs[d_idx].take()
-                && let Some(mut ret_guard) = slot.retired.try_lock()
-            {
+            if let Some(old_buf) = cb.active_bufs[d_idx].take() {
                 *ret_guard = Some(old_buf);
             }
             cb.active_bufs[d_idx] = next_opt;

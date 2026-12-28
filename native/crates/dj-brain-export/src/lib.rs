@@ -1,6 +1,6 @@
 //! Exporters: Rekordbox/djay XML, M3U8, HiBy DAP M3U (+ verifier), and Excel Synergy Matrix (.xlsx).
 
-use dj_brain_core::{TrackSummary, atomic_write_bytes, score_transition};
+use dj_brain_core::{TrackSummary, atomic_write_bytes, score_transition, strip_win_verbatim_str};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use rust_xlsxwriter::{Format, Workbook};
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,7 @@ pub fn neutralize_excel_formula(val: &str) -> String {
 }
 
 fn path_to_rekordbox_uri(abs_path: &str) -> String {
-    let norm = abs_path.replace('\\', "/");
+    let norm = strip_win_verbatim_str(abs_path).replace('\\', "/");
     let parts: Vec<String> = norm
         .split('/')
         .map(|seg| {
@@ -171,7 +171,7 @@ pub fn export_m3u8(tracks: &[TrackSummary], out_path: &Path) -> Result<ExportSta
             t.duration_sec.max(0.0),
             clean_meta(&t.artist),
             clean_meta(&t.title),
-            clean_meta(&t.abs_path)
+            clean_meta(strip_win_verbatim_str(&t.abs_path))
         ));
     }
     atomic_write_bytes(out_path, out.as_bytes())?;

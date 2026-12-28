@@ -3,9 +3,9 @@ mod mcp;
 use clap::{Parser, Subcommand};
 use dj_brain_audio::probe_audio_devices;
 use dj_brain_core::{
-    DEFAULT_HIBY_PREFIX, MixProject, compute_sonic_dna, generate_set, load_config,
-    load_taste_ratings, load_tracks, open_studio_db, score_palette_preferences, score_transition,
-    validate_mix_project, validate_safe_file_path,
+    DEFAULT_HIBY_PREFIX, MixProject, compute_sonic_dna, generate_set, install_mcp_client,
+    load_config, load_taste_ratings, load_tracks, open_studio_db, score_palette_preferences,
+    score_transition, validate_mix_project, validate_safe_file_path,
 };
 use dj_brain_dsp::{audition_merge, render_mix_project, scan_library_folder};
 use dj_brain_export::{
@@ -125,6 +125,15 @@ enum Command {
         db: Option<PathBuf>,
         #[arg(long, default_value = DEFAULT_HIBY_PREFIX)]
         hiby_prefix: String,
+    },
+    /// Safely register dj-brain MCP server in Antigravity, Claude, Codex, or Cursor configs
+    InstallMcp {
+        #[arg(long, default_value = "all")]
+        client: String,
+        #[arg(long)]
+        db: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
     },
 }
 
@@ -401,5 +410,24 @@ fn run(cli: Cli) -> i32 {
             if ok { 0 } else { 1 }
         }
         Command::Mcp { db, hiby_prefix } => mcp::run_mcp_stdio(resolve_db(db), hiby_prefix),
+        Command::InstallMcp { client, db, dry_run } => {
+            let exe = match std::env::current_exe() {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("Failed locating dj-brain executable: {e}");
+                    return 1;
+                }
+            };
+            match install_mcp_client(&client, &exe, db.as_deref(), dry_run, None) {
+                Ok(reports) => {
+                    print_json(&reports);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    1
+                }
+            }
+        }
     }
 }

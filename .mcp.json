@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "dj-brain": {
+      "command": "dj-brain",
+      "args": ["mcp"]
+    }
+  }
+}

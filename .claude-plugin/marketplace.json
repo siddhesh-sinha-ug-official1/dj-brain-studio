@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "dj-brain-studio",
+  "owner": {
+    "name": "Siddhesh Sinha",
+    "email": "siddhesh.sinha.ug.official1@gmail.com"
+  },
+  "metadata": {
+    "description": "Official DJ Brain Studio plugin marketplace for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "dj-brain",
+      "source": "./",
+      "description": "11-tool native DJ Brain Studio MCP server and workflow skill (zero Python, zero external FFmpeg).",
+      "version": "1.0.0",
+      "license": "AGPL-3.0-only"
+    }
+  ]
+}

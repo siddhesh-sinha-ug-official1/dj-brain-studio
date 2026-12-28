@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../data/services/studio_engine_service.dart';
+import '../../domain/models/mix_project.dart';
 import '../../domain/models/track_models.dart';
 import '../theme/studio_theme.dart';
 
@@ -13,11 +14,13 @@ class ExportMcpView extends StatefulWidget {
     required this.engine,
     required this.snapshot,
     required this.activePlan,
+    this.activeProject,
   });
 
   final StudioEngineService engine;
   final EngineSnapshotView snapshot;
   final SetPlanView? activePlan;
+  final MixProjectModel? activeProject;
 
   @override
   State<ExportMcpView> createState() => _ExportMcpViewState();
@@ -26,7 +29,17 @@ class ExportMcpView extends StatefulWidget {
 class _ExportMcpViewState extends State<ExportMcpView> {
   final TextEditingController _hibyCtrl = TextEditingController(text: r'a:\Tracks\');
   bool _perf16Cue = true;
+  String _selectedClient = 'antigravity';
+  bool _includeDbArg = false;
   String _feedback = '';
+
+  static const _clients = [
+    ('antigravity', 'Antigravity', 'Global mcp_config.json'),
+    ('claude-code', 'Claude Code', '~/.claude.json'),
+    ('claude-desktop', 'Claude Desktop', 'claude_desktop_config.json'),
+    ('codex', 'Codex CLI', '~/.codex/config.toml'),
+    ('cursor', 'Cursor', '~/.cursor/mcp.json'),
+  ];
 
   @override
   void dispose() {
@@ -57,24 +70,66 @@ class _ExportMcpViewState extends State<ExportMcpView> {
   }
 
   void _renderMix() {
-    final plan = widget.activePlan;
-    if (plan == null) return;
+    final proj = widget.activeProject ?? widget.activePlan?.project;
+    if (proj == null) return;
     final picked = widget.engine.invoke({
       'cmd': 'pick_save_file',
-      'title': 'Render Offline WSOLA Mix WAV',
+      'title': 'Render Master Mix WAV',
       'default_name': 'dj_brain_mix.wav',
     });
     final outPath = picked['path'] as String?;
     if (outPath == null || outPath.isEmpty) return;
     final res = widget.engine.invoke({
       'cmd': 'render_mix',
-      'project': plan.project.rawJson,
+      'project': proj.toJson(),
       'out_path': outPath,
     });
     setState(() {
       _feedback = res['ok'] == true
           ? 'Offline render started -> $outPath'
           : 'Render error: ${res['error'] ?? 'unknown error'}';
+    });
+  }
+
+  void _installMcp(String client) {
+    final res = widget.engine.invoke({
+      'cmd': 'install_mcp',
+      'client': client,
+      'dry_run': false,
+      'use_db': _includeDbArg,
+    });
+    if (res['ok'] == true) {
+      final reports = res['reports'] as List<dynamic>? ?? const [];
+      final targetPath = reports.isNotEmpty
+          ? ((reports.first as Map<String, dynamic>)['config_path'] ?? '')
+          : '';
+      setState(() {
+        _feedback =
+            'Connected dj-brain MCP to $client ($targetPath). Refresh or restart $client to load all 11 tools.';
+      });
+    } else {
+      setState(() => _feedback = 'Install failed: ${res['error'] ?? 'unknown error'}');
+    }
+  }
+
+  String _tomlEscape(String s) => s.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
+
+  String _buildClientSnippet(String cliPath, String dbPath) {
+    final args = <String>[
+      'mcp',
+      if (_includeDbArg && dbPath.isNotEmpty) ...['--db', dbPath],
+    ];
+    if (_selectedClient == 'codex') {
+      final argsToml = args.map((a) => '"${_tomlEscape(a)}"').join(', ');
+      return '[mcp_servers.dj-brain]\ncommand = "${_tomlEscape(cliPath)}"\nargs = [$argsToml]';
+    }
+    return const JsonEncoder.withIndent('  ').convert({
+      'mcpServers': {
+        'dj-brain': {
+          'command': cliPath,
+          'args': args,
+        },
+      },
     });
   }
 
@@ -87,15 +142,11 @@ class _ExportMcpViewState extends State<ExportMcpView> {
   Widget build(BuildContext context) {
     final cliPath = widget.engine.resolveCliPath();
     final dbPath = widget.snapshot.dbPath;
-    final mcpJson = const JsonEncoder.withIndent('  ').convert({
-      'mcpServers': {
-        'dj-brain': {
-          'command': cliPath,
-          'args': ['mcp', if (dbPath.isNotEmpty) ...['--db', dbPath]],
-        },
-      },
-    });
-    final cliSnippet = '"$cliPath" scan "<your-music-folder>"\n"$cliPath" architect --minutes 60 --archetype balanced';
+    final activeProj = widget.activeProject ?? widget.activePlan?.project;
+    final snippet = _buildClientSnippet(cliPath, dbPath);
+    final clientMeta = _clients.firstWhere((c) => c.$1 == _selectedClient);
+    final cliSnippet =
+        '"$cliPath" scan "<folder-or-tracks.zip>"\n"$cliPath" architect --minutes 60 --archetype balanced\n"$cliPath" install-mcp --client $_selectedClient';
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
@@ -138,7 +189,10 @@ class _ExportMcpViewState extends State<ExportMcpView> {
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           title: const Text('Export full 16 performance cues (A–P)', style: TextStyle(fontSize: 12.5)),
-                          subtitle: const Text('Turn off for standard 8 hot cues (A–H).', style: TextStyle(fontSize: 11, color: StudioColors.textSecondary)),
+                          subtitle: const Text(
+                            'Turn off for standard 8 hot cues (A–H).',
+                            style: TextStyle(fontSize: 11, color: StudioColors.textSecondary),
+                          ),
                           value: _perf16Cue,
                           onChanged: (v) => setState(() => _perf16Cue = v),
                         ),
@@ -193,14 +247,14 @@ class _ExportMcpViewState extends State<ExportMcpView> {
                         children: [
                           Expanded(
                             child: Text(
-                              widget.activePlan == null
-                                  ? 'Generate a set in Set Architect to enable offline WSOLA WAV rendering.'
-                                  : 'Active set ready: ${widget.activePlan!.steps.length} tracks (${widget.activePlan!.achievedMinutes.toStringAsFixed(1)} min)',
+                              activeProj == null
+                                  ? 'Generate a set in Architect or build one in Timeline to render WAV.'
+                                  : 'Active project ready: "${activeProj.title}" (${activeProj.clips.length} clips)',
                               style: const TextStyle(color: StudioColors.textSecondary, fontSize: 12),
                             ),
                           ),
                           FilledButton.tonalIcon(
-                            onPressed: (widget.activePlan == null || widget.snapshot.renderRunning) ? null : _renderMix,
+                            onPressed: (activeProj == null || widget.snapshot.renderRunning) ? null : _renderMix,
                             icon: const Icon(Icons.album_rounded, size: 16),
                             label: Text(widget.snapshot.renderRunning ? 'Rendering...' : 'Render Mix WAV'),
                           ),
@@ -230,13 +284,56 @@ class _ExportMcpViewState extends State<ExportMcpView> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('MCP SERVER & CLI CONNECT (CLAUDE COWORK · CODE · CODEX · CURSOR · ANTIGRAVITY)', style: _labelStyle),
+                      const Text(
+                        'MCP SERVER & AGENT CONNECT (11 TOOLS · FOLDERS & .ZIP)',
+                        style: _labelStyle,
+                      ),
                       const SizedBox(height: 8),
                       const Text(
-                        'dj-brain.exe ships right beside this desktop app as a zero-dependency native CLI and stdio MCP server exposing 8 DJ tools (scan, search, sonic DNA, synergy, architect, audition, render, export).',
+                        'dj-brain.exe ships beside this studio as a standalone CLI and stdio MCP server exposing 11 DJ tools (scan folder/.zip, search, sonic DNA, synergy, architect, edit grid, audition, read/save MixProject, render WAV, export).',
                         style: TextStyle(color: StudioColors.textSecondary, fontSize: 12),
                       ),
                       const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: _clients.map((c) {
+                          final active = c.$1 == _selectedClient;
+                          return ChoiceChip(
+                            label: Text(c.$2, style: const TextStyle(fontSize: 11)),
+                            selected: active,
+                            onSelected: (_) => setState(() => _selectedClient = c.$1),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Target: ${clientMeta.$3}',
+                              style: const TextStyle(color: StudioColors.textMuted, fontSize: 11),
+                            ),
+                          ),
+                          Material(
+                            type: MaterialType.transparency,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Checkbox(
+                                  value: _includeDbArg,
+                                  visualDensity: VisualDensity.compact,
+                                  onChanged: (v) => setState(() => _includeDbArg = v ?? false),
+                                ),
+                                const Text(
+                                  'Pin active DB',
+                                  style: TextStyle(color: StudioColors.textSecondary, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(10),
@@ -246,18 +343,24 @@ class _ExportMcpViewState extends State<ExportMcpView> {
                           border: Border.all(color: StudioColors.border),
                         ),
                         child: SelectableText(
-                          mcpJson,
+                          snippet,
                           style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: StudioColors.cyan),
                         ),
                       ),
                       const SizedBox(height: 8),
                       Wrap(
                         spacing: 8,
+                        runSpacing: 6,
                         children: [
+                          FilledButton.icon(
+                            onPressed: widget.snapshot.connected ? () => _installMcp(_selectedClient) : null,
+                            icon: const Icon(Icons.cable_rounded, size: 15),
+                            label: Text('Connect ${clientMeta.$2}'),
+                          ),
                           FilledButton.tonalIcon(
-                            onPressed: () => _copy('MCP JSON', mcpJson),
+                            onPressed: () => _copy('${clientMeta.$2} MCP', snippet),
                             icon: const Icon(Icons.copy_rounded, size: 15),
-                            label: const Text('Copy MCP Config'),
+                            label: const Text('Copy Config'),
                           ),
                           OutlinedButton.icon(
                             onPressed: () => _copy('CLI', cliSnippet),

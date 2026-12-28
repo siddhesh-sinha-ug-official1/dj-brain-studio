@@ -332,6 +332,7 @@ class _StudioShellState extends State<StudioShell> {
                         engine: _engine,
                         snapshot: _snapshot,
                         activePlan: _activePlan,
+                        activeProject: _activeProject ?? _activePlan?.project,
                       ),
                     ],
                   ),

@@ -105,7 +105,8 @@
                     "reverb_wet"
                   ]
                 },
-                "value": { "type": "number" }
+                "value": { "type": "number" },
+                "tension": { "type": "number", "minimum": -1.0, "maximum": 1.0, "default": 0.0 }
               }
             }
           },

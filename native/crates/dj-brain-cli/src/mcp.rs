@@ -18,12 +18,12 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "scan_library",
-            "description": "Scan and analyze a local music folder natively (WAV, FLAC, MP3, M4A/AAC, ALAC, OGG, AIFF) into a SQLite WAL database.",
+            "description": "Scan and analyze a local music folder or .zip archive natively (WAV, FLAC, MP3, M4A/AAC, ALAC, OGG, AIFF) into a SQLite WAL database.",
             "inputSchema": {
                 "type": "object",
                 "required": ["folder"],
                 "properties": {
-                    "folder": { "type": "string", "description": "Absolute path to music library folder." },
+                    "folder": { "type": "string", "description": "Absolute path to music library folder or .zip track archive." },
                     "db_path": { "type": "string", "description": "Optional SQLite DB path override." },
                     "target_lufs": { "type": "number", "default": -9.0 },
                     "force_reanalyze": { "type": "boolean", "default": false }
@@ -158,13 +158,57 @@ fn tool_definitions() -> Value {
                     "out_path": { "type": "string" }
                 }
             }
+        },
+        {
+            "name": "read_mix_project",
+            "description": "Read and validate an existing MixProject v1 JSON file from disk so it can be inspected or modified.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" }
+                }
+            }
         }
     ])
 }
 
+fn ensure_ext(path: &Path, allowed: &[&str], label: &str) -> Result<(), String> {
+    let ok = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|s| {
+            let low = s.to_ascii_lowercase();
+            allowed.contains(&low.as_str())
+        });
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "Invalid {label} extension for {} (expected one of: {})",
+            path.display(),
+            allowed.join(", ")
+        ))
+    }
+}
+
+fn ensure_existing_db(db_path: &Path) -> Result<(), String> {
+    if !db_path.is_file() {
+        return Err(format!(
+            "Database not found: {} (run scan_library first)",
+            db_path.display()
+        ));
+    }
+    Ok(())
+}
+
 fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) -> Result<Value, String> {
     let db_path = match args.get("db_path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-        Some(raw) => validate_safe_file_path(raw).map_err(|e| e.to_string())?,
+        Some(raw) => {
+            let p = validate_safe_file_path(raw).map_err(|e| e.to_string())?;
+            ensure_ext(&p, &["db", "sqlite", "sqlite3"], "db_path")?;
+            p
+        }
         None => default_db.to_path_buf(),
     };
 
@@ -184,11 +228,13 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
             let q = args.get("query").and_then(Value::as_str);
             let bin = args.get("dj_bin").and_then(Value::as_str);
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).min(500) as usize;
+            ensure_existing_db(&db_path)?;
             let conn = open_studio_db(&db_path).map_err(|e| e.to_string())?;
             let tracks = load_tracks(&conn, q, bin, limit).map_err(|e| e.to_string())?;
             serde_json::to_value(tracks).map_err(|e| e.to_string())
         }
         "get_sonic_dna" => {
+            ensure_existing_db(&db_path)?;
             let conn = open_studio_db(&db_path).map_err(|e| e.to_string())?;
             let tracks = load_tracks(&conn, None, None, 100_000).map_err(|e| e.to_string())?;
             serde_json::to_value(compute_sonic_dna(&tracks)).map_err(|e| e.to_string())
@@ -199,6 +245,7 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
                 .and_then(Value::as_str)
                 .ok_or("Missing required argument: track_id")?;
             let top = args.get("top").and_then(Value::as_u64).unwrap_or(10).min(100) as usize;
+            ensure_existing_db(&db_path)?;
             let conn = open_studio_db(&db_path).map_err(|e| e.to_string())?;
             let tracks = load_tracks(&conn, None, None, 100_000).map_err(|e| e.to_string())?;
             let src = tracks
@@ -233,6 +280,7 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
             let mins = args.get("minutes").and_then(Value::as_f64).unwrap_or(60.0);
             let arch = args.get("archetype").and_then(Value::as_str).unwrap_or("balanced");
             let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(42);
+            ensure_existing_db(&db_path)?;
             let conn = open_studio_db(&db_path).map_err(|e| e.to_string())?;
             let tracks = load_tracks(&conn, None, None, 100_000).map_err(|e| e.to_string())?;
             let ratings = load_taste_ratings(&conn).unwrap_or_default();
@@ -242,8 +290,13 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
                 Some(score_palette_preferences(&tracks, &ratings))
             };
             let plan = generate_set(&tracks, mins, arch, seed, palette.as_ref());
-            if let Some(out_p) = args.get("out_project").and_then(Value::as_str) {
+            if let Some(out_p) = args
+                .get("out_project")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
                 let safe = validate_safe_file_path(out_p).map_err(|e| e.to_string())?;
+                ensure_ext(&safe, &["json"], "out_project")?;
                 let data = serde_json::to_vec_pretty(&plan.project).map_err(|e| e.to_string())?;
                 dj_brain_core::atomic_write_bytes(&safe, &data).map_err(|e| e.to_string())?;
             }
@@ -269,6 +322,8 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
             let proj_p = validate_safe_file_path(proj_raw).map_err(|e| e.to_string())?;
             let lib_p = validate_safe_file_path(lib_raw).map_err(|e| e.to_string())?;
             let out_p = validate_safe_file_path(out_raw).map_err(|e| e.to_string())?;
+            ensure_ext(&proj_p, &["json"], "project_path")?;
+            ensure_ext(&out_p, &["wav"], "out_wav")?;
             let proj_str = std::fs::read_to_string(&proj_p).map_err(|e| e.to_string())?;
             let proj: dj_brain_core::MixProject = serde_json::from_str(&proj_str).map_err(|e| e.to_string())?;
             let rep = render_mix_project(&proj, &lib_p, &out_p, |_| {})?;
@@ -278,8 +333,22 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
             let fmt = args.get("format").and_then(Value::as_str).ok_or("Missing format")?;
             let out_raw = args.get("out_path").and_then(Value::as_str).ok_or("Missing out_path")?;
             let out_p = validate_safe_file_path(out_raw).map_err(|e| e.to_string())?;
+            let expected_ext: &[&str] = match fmt {
+                "rekordbox-xml" | "xml" => &["xml"],
+                "m3u8" => &["m3u8"],
+                "hiby" | "hiby-m3u" => &["m3u", "m3u8"],
+                "csv" => &["csv"],
+                "xlsx" => &["xlsx"],
+                _ => return Err(format!("Unsupported export format: {fmt}")),
+            };
+            ensure_ext(&out_p, expected_ext, "out_path")?;
             let perf_16 = args.get("performance_16cue").and_then(Value::as_bool).unwrap_or(true);
-            let hiby = args.get("hiby_prefix").and_then(Value::as_str).unwrap_or(default_hiby);
+            let hiby = args
+                .get("hiby_prefix")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(default_hiby);
+            ensure_existing_db(&db_path)?;
             let conn = open_studio_db(&db_path).map_err(|e| e.to_string())?;
             let tracks = load_tracks(&conn, None, None, 100_000).map_err(|e| e.to_string())?;
             let stats = match fmt {
@@ -315,6 +384,7 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
             if !bpm.is_finite() || !(40.0..=240.0).contains(&bpm) {
                 return Err("bpm must be between 40 and 240".to_string());
             }
+            ensure_existing_db(&db_path)?;
             let conn = open_studio_db(&db_path).map_err(|e| e.to_string())?;
             update_track_grid(&conn, tid, bpm, fb, fd).map_err(|e| e.to_string())?;
             Ok(json!({
@@ -331,6 +401,7 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
                 .and_then(Value::as_str)
                 .ok_or("Missing required argument: out_path")?;
             let safe_out = validate_safe_file_path(out_raw).map_err(|e| e.to_string())?;
+            ensure_ext(&safe_out, &["json"], "out_path")?;
             let proj_val = args
                 .get("project")
                 .ok_or("Missing required argument: project")?;
@@ -344,6 +415,18 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
                 "out_path": safe_out.to_string_lossy(),
                 "clips": project.clips.len()
             }))
+        }
+        "read_mix_project" => {
+            let raw_path = args
+                .get("project_path")
+                .and_then(Value::as_str)
+                .ok_or("Missing required argument: project_path")?;
+            let safe_in = validate_safe_file_path(raw_path).map_err(|e| e.to_string())?;
+            ensure_ext(&safe_in, &["json"], "project_path")?;
+            let text = std::fs::read_to_string(&safe_in).map_err(|e| e.to_string())?;
+            let project: MixProject = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            validate_mix_project(&project)?;
+            serde_json::to_value(project).map_err(|e| e.to_string())
         }
         _ => Err(format!("Unknown tool: {name}")),
     }

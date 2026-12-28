@@ -1,9 +1,10 @@
 //! Parallel multi-core music folder scanner (`rayon` + `walkdir` + incremental resume).
 
 use crate::analyzer::analyze_track;
+use crate::zip_extract::extract_audio_zip;
 use dj_brain_core::{
     existing_file_fingerprint, is_allowed_audio_ext, normalize_rel_path, open_studio_db,
-    refresh_duplicate_groups, upsert_track_bundle,
+    refresh_duplicate_groups, strip_win_verbatim_drive, upsert_track_bundle,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -47,9 +48,36 @@ pub fn scan_library_folder<F>(
 where
     F: FnMut(u32, u32, u32, &str),
 {
-    let root = library_root
-        .canonicalize()
-        .map_err(|e| format!("Library folder not accessible: {e}"))?;
+    let target_root = if library_root.is_file()
+        && library_root
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
+    {
+        let zip_canon = library_root
+            .canonicalize()
+            .map_err(|e| format!("ZIP archive not accessible: {e}"))?;
+        let parent = zip_canon
+            .parent()
+            .ok_or_else(|| "ZIP archive has no parent folder".to_string())?;
+        let stem = zip_canon
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("tracks");
+        let extract_dir = parent.join(format!("{stem}_extracted"));
+        on_progress(0, 0, 0, "Extracting audio files from ZIP archive...");
+        extract_audio_zip(&zip_canon, &extract_dir)?;
+        extract_dir
+    } else {
+        library_root.to_path_buf()
+    };
+
+    let root = strip_win_verbatim_drive(
+        target_root
+            .canonicalize()
+            .map_err(|e| format!("Library folder not accessible: {e}"))?,
+    );
     if !root.is_dir() {
         return Err("Library root is not a directory".to_string());
     }

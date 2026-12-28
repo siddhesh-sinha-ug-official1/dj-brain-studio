@@ -173,6 +173,8 @@ fn cli_and_mcp_stdio_end_to_end() {
 
     let mut stdin = child.stdin.take().unwrap();
     let stdout_pipe = child.stdout.take().unwrap();
+    let saved_proj = root.join("saved_mix.djmix.json");
+    let proj_obj: Value = serde_json::from_str(&std::fs::read_to_string(&proj_path).unwrap()).unwrap();
     let requests = [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -183,6 +185,8 @@ fn cli_and_mcp_stdio_end_to_end() {
         json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"export_library","arguments":{"format":"csv","out_path":"file:///etc/passwd"}}}),
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search_tracks","arguments":{"db_path":"\\\\attacker\\share\\x.db"}}}),
         json!(["bad-batch"]),
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"save_mix_project","arguments":{"project":proj_obj,"out_path":saved_proj.to_str().unwrap()}}}),
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"read_mix_project","arguments":{"project_path":saved_proj.to_str().unwrap()}}}),
     ];
     for req in &requests {
         writeln!(stdin, "{req}").unwrap();
@@ -197,14 +201,42 @@ fn cli_and_mcp_stdio_end_to_end() {
         .collect();
     let status = child.wait().unwrap();
     assert!(status.success());
-    assert_eq!(lines.len(), 8, "notification must produce no reply");
+    assert_eq!(lines.len(), 10, "notification must produce no reply");
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "dj-brain-studio");
-    assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 11);
     assert_eq!(lines[3]["result"]["isError"], false);
-    assert!(lines[4]["result"]["content"][0]["text"].as_str().unwrap().contains("TRK-"));
+    let tracks_text = lines[4]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(tracks_text.contains("TRK-"));
     assert_eq!(lines[5]["result"]["isError"], true, "URI path must be rejected");
     assert_eq!(lines[6]["result"]["isError"], true, "UNC db_path must be rejected");
     assert_eq!(lines[7]["error"]["code"], -32600, "non-object JSON must return Invalid Request");
+    assert_eq!(lines[8]["result"]["isError"], false, "save_mix_project must succeed");
+    assert_eq!(lines[9]["result"]["isError"], false, "read_mix_project must succeed");
+    assert!(lines[9]["result"]["content"][0]["text"].as_str().unwrap().contains("schema_version"));
+
+    // Exercise edit_track_grid via second short MCP invocation using discovered track_id
+    let tracks_val: Value = serde_json::from_str(tracks_text).unwrap();
+    let first_tid = tracks_val[0]["track_id"].as_str().unwrap();
+    let mut child2 = Command::new(bin)
+        .args(["mcp", "--db", db.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin2 = child2.stdin.take().unwrap();
+    writeln!(
+        stdin2,
+        "{}",
+        json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"edit_track_grid","arguments":{"track_id":first_tid,"bpm":130.25,"first_beat_sec":0.25,"first_downbeat_sec":0.25}}})
+    )
+    .unwrap();
+    stdin2.flush().unwrap();
+    drop(stdin2);
+    let resp2: Value = serde_json::from_str(&BufReader::new(child2.stdout.take().unwrap()).lines().next().unwrap().unwrap()).unwrap();
+    assert!(child2.wait().unwrap().success());
+    assert_eq!(resp2["result"]["isError"], false, "edit_track_grid must succeed");
+    assert!(resp2["result"]["content"][0]["text"].as_str().unwrap().contains("130.25"));
 
     let _ = std::fs::remove_dir_all(&root);
 }

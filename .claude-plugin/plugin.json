@@ -1,0 +1,12 @@
+{
+  "name": "dj-brain",
+  "version": "1.0.0",
+  "description": "Offline-first DJ track analyzer (.zip or folder), Sonic DNA, harmonic/BPM synergy, ±15 ms double-drop auditor, MixProject v1 arrangement builder, WAV renderer, and Rekordbox/M3U/XLSX exporter (11 native MCP tools).",
+  "author": {
+    "name": "Siddhesh Sinha",
+    "url": "https://github.com/siddhesh-sinha-ug-official1"
+  },
+  "repository": "https://github.com/siddhesh-sinha-ug-official1/dj-brain-studio",
+  "license": "AGPL-3.0-only",
+  "skills": "./.agents/skills"
+}

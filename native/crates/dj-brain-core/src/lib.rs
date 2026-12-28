@@ -1,5 +1,6 @@
 pub mod craft;
 pub mod db;
+pub mod mcp_install;
 pub mod models;
 pub mod paths;
 pub mod theory;
@@ -15,6 +16,9 @@ pub use db::{
     open_studio_db, refresh_duplicate_groups, save_taste_rating, update_track_grid,
     upsert_track_bundle,
 };
+pub use mcp_install::{
+    McpInstallReport, SUPPORTED_MCP_CLIENTS, client_config_path, client_snippet, install_mcp_client,
+};
 pub use models::{
     AutoPoint, CUE_SLOTS, Clip, CueJump, FlattenedSegment, MasterConfig, MixProject,
     PHRASE_CLASSES, PhraseSegment, RatePoint, TrackRef, TrackSummary, flatten_clips,
@@ -23,7 +27,8 @@ pub use models::{
 pub use paths::{
     ALLOWED_AUDIO_EXTS, DEFAULT_HIBY_PREFIX, PathError, StudioConfig, app_data_dir,
     atomic_write_bytes, default_config_path, is_allowed_audio_ext, load_config,
-    normalize_rel_path, resolve_library_path, save_config, validate_safe_file_path,
+    normalize_rel_path, resolve_library_path, save_config, strip_win_verbatim_drive,
+    strip_win_verbatim_str, validate_safe_file_path,
 };
 pub use theory::{
     CamelotKey, CamelotRelation, SubBassRelation, all_camelot_keys, best_bpm_ratio,

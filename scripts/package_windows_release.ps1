@@ -68,10 +68,18 @@ try {
         Copy-Item -Path $_.FullName -Destination $bundleDir -Recurse -Force
     }
 
-    # 2. Bundle legal files & offline Quick Start README.txt
+    # 2. Bundle legal files, agent integration packs & offline Quick Start README.txt
     foreach ($lf in @('LICENSE', 'LICENSE-EXCEPTIONS.md', 'NOTICE', 'THIRD_PARTY_NOTICES.md')) {
         Copy-Item -Path (Join-Path $repoRoot $lf) -Destination $bundleDir -Force
     }
+    $agentSkillsSrc = Join-Path $repoRoot '.agents\skills\dj-brain'
+    $agentSkillsDst = Join-Path $bundleDir 'agent-integrations\skills\dj-brain'
+    New-Item -ItemType Directory -Force -Path $agentSkillsDst | Out-Null
+    Copy-Item -Path (Join-Path $agentSkillsSrc '*') -Destination $agentSkillsDst -Recurse -Force
+    $agentPluginSrc = Join-Path $repoRoot 'plugins\dj-brain'
+    $agentPluginDst = Join-Path $bundleDir 'agent-integrations\plugins\dj-brain'
+    New-Item -ItemType Directory -Force -Path $agentPluginDst | Out-Null
+    Copy-Item -Path (Join-Path $agentPluginSrc '*') -Destination $agentPluginDst -Recurse -Force
 
     $readmeTxt = @"
 DJ Brain Studio v$Version (Windows x64)
@@ -80,11 +88,17 @@ DJ Brain Studio v$Version (Windows x64)
 Quick Start
 -----------
 1. Portable .zip: extract ALL files into a normal user folder before running.
-2. Double-click dj_brain_studio.exe to launch the 4-deck desktop studio.
-3. CLI usage: .\dj-brain.exe probe | scan | dna | synergy | architect | audition | render | export | verify
-4. MCP server (Claude Cowork/Desktop, Claude Code, Codex, Cursor, Antigravity):
+2. Double-click dj_brain_studio.exe to launch the Pro 2/4-deck + Timeline desktop studio
+   (Signalsmith Stretch real-time Key Lock/Shift, 256 Hz beatgrid, 4-stem isolator, FX,
+   FL-style Arrangement Timeline with curve tension, Synergy Browser).
+3. CLI usage:
+   .\dj-brain.exe probe
+   .\dj-brain.exe scan "<music-folder-or-tracks.zip>"
+   .\dj-brain.exe install-mcp --client all   (or antigravity | claude-code | claude-desktop | codex | cursor)
+4. MCP server (11 native tools, zero Python, zero external FFmpeg):
    Command: <install_dir>\dj-brain.exe
    Args:    ["mcp"]
+   Reusable Agent Skill & Antigravity plugin live under .\agent-integrations\
 
 Prerequisites
 -------------
@@ -117,6 +131,9 @@ https://github.com/siddhesh-sinha-ug-official1/dj-brain-studio
         'data\icudtl.dat',
         'data\app.so',
         'data\flutter_assets\assets\icon\dj_brain_icon.png',
+        'agent-integrations\skills\dj-brain\SKILL.md',
+        'agent-integrations\plugins\dj-brain\plugin.json',
+        'agent-integrations\plugins\dj-brain\mcp_config.json',
         'LICENSE',
         'LICENSE-EXCEPTIONS.md',
         'NOTICE',
@@ -224,12 +241,35 @@ https://github.com/siddhesh-sinha-ug-official1/dj-brain-studio
         $mcpErr = $mproc.StandardError.ReadToEnd()
         if (-not $mproc.WaitForExit(15000)) { try { $mproc.Kill() } catch {}; throw "dj-brain.exe mcp timed out" }
         if ($mproc.ExitCode -ne 0) { throw "dj-brain.exe mcp failed ($($mproc.ExitCode)): $mcpErr" }
-        if ($mcpOut -notmatch '"dj-brain-studio"' -or $mcpOut -notmatch '"architect_set"') {
+        if ($mcpOut -notmatch '"dj-brain-studio"' -or $mcpOut -notmatch '"architect_set"' -or $mcpOut -notmatch '"read_mix_project"' -or $mcpOut -notmatch '"save_mix_project"' -or $mcpOut -notmatch '"edit_track_grid"') {
             throw "Unexpected MCP smoke output: $mcpOut"
         }
     } finally { $mproc.Dispose() }
 
-    Write-Output "Hermetic Portable Zip smoke check PASSED (stripped PATH, manifest, SHA256, CLI probe + MCP initialize/tools/list)."
+    # Verify install-mcp --dry-run under stripped PATH
+    $instPsi = New-Object System.Diagnostics.ProcessStartInfo
+    $instPsi.FileName = Join-Path $verifyDir 'dj-brain.exe'
+    $instPsi.Arguments = 'install-mcp --client antigravity --dry-run'
+    $instPsi.WorkingDirectory = $verifyDir
+    $instPsi.UseShellExecute = $false
+    $instPsi.RedirectStandardOutput = $true
+    $instPsi.RedirectStandardError = $true
+    $instPsi.EnvironmentVariables.Clear()
+    $instPsi.EnvironmentVariables['SYSTEMROOT'] = $env:SYSTEMROOT
+    $instPsi.EnvironmentVariables['WINDIR'] = $env:WINDIR
+    $instPsi.EnvironmentVariables['USERPROFILE'] = $stageRoot
+    $instPsi.EnvironmentVariables['PATH'] = "$env:SYSTEMROOT\System32;$env:SYSTEMROOT"
+    $iproc = [System.Diagnostics.Process]::Start($instPsi)
+    try {
+        $iOut = $iproc.StandardOutput.ReadToEnd()
+        $iErr = $iproc.StandardError.ReadToEnd()
+        if (-not $iproc.WaitForExit(15000)) { try { $iproc.Kill() } catch {}; throw "dj-brain.exe install-mcp timed out" }
+        if ($iproc.ExitCode -ne 0 -or $iOut -notmatch '"dry_run": true') {
+            throw "dj-brain.exe install-mcp --dry-run failed ($($iproc.ExitCode)): $iOut $iErr"
+        }
+    } finally { $iproc.Dispose() }
+
+    Write-Output "Hermetic Portable Zip smoke check PASSED (stripped PATH, manifest, SHA256, CLI probe + 11-tool MCP + install-mcp dry-run)."
 } finally {
     if (Test-Path $stageRoot) {
         Remove-Item -Recurse -Force $stageRoot -ErrorAction SilentlyContinue

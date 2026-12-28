@@ -29,6 +29,7 @@ DefaultDirName={localappdata}\Programs\DJ Brain Studio
 DefaultGroupName=DJ Brain Studio
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+ChangesEnvironment=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 AppMutex=Local\DJBrainStudio_SingleInstance_v1
@@ -49,6 +50,7 @@ WizardStyle=modern
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
+Name: "addtopath"; Description: "Add dj-brain CLI/MCP binary to user PATH (no Admin required)"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [InstallDelete]
@@ -63,3 +65,115 @@ Name: "{autodesktop}\DJ Brain Studio"; Filename: "{app}\dj_brain_studio.exe"; Wo
 
 [Run]
 Filename: "{app}\dj_brain_studio.exe"; Description: "{cm:LaunchProgram,DJ Brain Studio}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function NormalizeDir(const S: String): String;
+begin
+  Result := UpperCase(RemoveBackslashUnlessRoot(RemoveQuotes(Trim(S))));
+end;
+
+function PathContainsExact(const PathVal, Entry: String): Boolean;
+var
+  Rem, Seg, Target: String;
+  P: Integer;
+begin
+  Result := False;
+  Target := NormalizeDir(Entry);
+  Rem := PathVal;
+  while Rem <> '' do
+  begin
+    P := Pos(';', Rem);
+    if P > 0 then
+    begin
+      Seg := Copy(Rem, 1, P - 1);
+      Delete(Rem, 1, P);
+    end
+    else
+    begin
+      Seg := Rem;
+      Rem := '';
+    end;
+    if (Seg <> '') and (NormalizeDir(Seg) = Target) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function RemoveExactFromPath(const PathVal, Entry: String): String;
+var
+  Rem, Seg, Target, OutPath: String;
+  P: Integer;
+begin
+  Target := NormalizeDir(Entry);
+  Rem := PathVal;
+  OutPath := '';
+  while Rem <> '' do
+  begin
+    P := Pos(';', Rem);
+    if P > 0 then
+    begin
+      Seg := Copy(Rem, 1, P - 1);
+      Delete(Rem, 1, P);
+    end
+    else
+    begin
+      Seg := Rem;
+      Rem := '';
+    end;
+    if (Trim(Seg) <> '') and (NormalizeDir(Seg) <> Target) then
+    begin
+      if OutPath = '' then
+        OutPath := Seg
+      else
+        OutPath := OutPath + ';' + Seg;
+    end;
+  end;
+  Result := OutPath;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  OrigPath, AppDir: String;
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
+  begin
+    AppDir := ExpandConstant('{app}');
+    if RegValueExists(HKEY_CURRENT_USER, 'Environment', 'Path') then
+    begin
+      if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then
+        Exit;
+    end
+    else
+      OrigPath := '';
+    if not PathContainsExact(OrigPath, AppDir) then
+    begin
+      if OrigPath = '' then
+        OrigPath := AppDir
+      else if OrigPath[Length(OrigPath)] = ';' then
+        OrigPath := OrigPath + AppDir
+      else
+        OrigPath := OrigPath + ';' + AppDir;
+      RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath);
+    end;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  OrigPath, UpdatedPath, AppDir: String;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    AppDir := ExpandConstant('{app}');
+    if RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then
+    begin
+      if PathContainsExact(OrigPath, AppDir) then
+      begin
+        UpdatedPath := RemoveExactFromPath(OrigPath, AppDir);
+        RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', UpdatedPath);
+      end;
+    end;
+  end;
+end;

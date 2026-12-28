@@ -1,0 +1,18 @@
+{
+  "name": "dj-brain",
+  "displayName": "DJ Brain Studio",
+  "version": "1.0.0",
+  "description": "Offline-first DJ track analyzer, Sonic DNA, Camelot/BPM synergy, ±15 ms double-drop auditor, MixProject v1 arrangement builder, WAV renderer, and Rekordbox/M3U/XLSX exporter (11 native MCP tools, folders or .zip archives).",
+  "author": {
+    "name": "Siddhesh Sinha",
+    "url": "https://github.com/siddhesh-sinha-ug-official1"
+  },
+  "homepage": "https://github.com/siddhesh-sinha-ug-official1/dj-brain-studio",
+  "repository": "https://github.com/siddhesh-sinha-ug-official1/dj-brain-studio",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Scan this .zip of tracks and summarize the library's Sonic DNA and BPM/Camelot coverage",
+    "Build a 45-minute festival rollercoaster set, audit the top transitions, and save a MixProject",
+    "Export my analyzed library to Rekordbox XML with 16 performance cues and a Synergy Excel matrix"
+  ]
+}

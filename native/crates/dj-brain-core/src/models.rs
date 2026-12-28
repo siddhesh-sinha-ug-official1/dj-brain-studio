@@ -347,11 +347,34 @@ pub fn validate_mix_project(project: &MixProject) -> Result<(), String> {
         if clip.timeline_start_sec < 0.0 || !clip.timeline_start_sec.is_finite() {
             return Err(format!("Clip {} has invalid timeline_start_sec", clip.clip_id));
         }
-        if clip.source_out_sec <= clip.source_in_sec || clip.source_in_sec < 0.0 {
+        if !clip.source_in_sec.is_finite()
+            || !clip.source_out_sec.is_finite()
+            || clip.source_out_sec <= clip.source_in_sec
+            || clip.source_in_sec < 0.0
+        {
             return Err(format!(
                 "Clip {} has invalid source range [{}..{}]",
                 clip.clip_id, clip.source_in_sec, clip.source_out_sec
             ));
+        }
+        for rp in &clip.rate_curve {
+            if !rp.clip_t_sec.is_finite()
+                || rp.clip_t_sec < 0.0
+                || !rp.rate.is_finite()
+                || !(0.25..=4.0).contains(&rp.rate)
+            {
+                return Err(format!("Clip {} has invalid rate_curve point", clip.clip_id));
+            }
+        }
+        for ap in &clip.automation {
+            if !ap.clip_t_sec.is_finite()
+                || ap.clip_t_sec < 0.0
+                || !ap.value.is_finite()
+                || !ap.tension.is_finite()
+                || !(-1.0..=1.0).contains(&ap.tension)
+            {
+                return Err(format!("Clip {} has invalid automation point", clip.clip_id));
+            }
         }
     }
     Ok(())
