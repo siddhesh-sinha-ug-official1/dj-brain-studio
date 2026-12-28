@@ -40,6 +40,7 @@ pub fn scan_library_folder<F>(
     library_root: &Path,
     db_path: &Path,
     target_lufs: f64,
+    force_reanalyze: bool,
     cancel: Option<Arc<AtomicBool>>,
     mut on_progress: F,
 ) -> Result<ScanReport, String>
@@ -86,7 +87,8 @@ where
     let mut skipped_cached = 0usize;
 
     for item in files {
-        if let Some((sz, mt)) = existing_file_fingerprint(&conn, &item.1)
+        if !force_reanalyze
+            && let Some((sz, mt)) = existing_file_fingerprint(&conn, &item.1)
             && sz == item.2
             && mt == item.3
         {

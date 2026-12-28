@@ -199,7 +199,7 @@ fn cli_and_mcp_stdio_end_to_end() {
     assert!(status.success());
     assert_eq!(lines.len(), 8, "notification must produce no reply");
     assert_eq!(lines[0]["result"]["serverInfo"]["name"], "dj-brain-studio");
-    assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 10);
     assert_eq!(lines[3]["result"]["isError"], false);
     assert!(lines[4]["result"]["content"][0]["text"].as_str().unwrap().contains("TRK-"));
     assert_eq!(lines[5]["result"]["isError"], true, "URI path must be rejected");

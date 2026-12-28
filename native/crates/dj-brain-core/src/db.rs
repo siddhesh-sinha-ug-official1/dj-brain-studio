@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -77,6 +77,8 @@ fn migrate(conn: &Connection) -> Result<(), DbError> {
             mtime_unix INTEGER NOT NULL,
             duration_sec REAL NOT NULL,
             bpm REAL NOT NULL,
+            first_beat_sec REAL NOT NULL DEFAULT 0.0,
+            first_downbeat_sec REAL NOT NULL DEFAULT 0.0,
             camelot_key TEXT NOT NULL,
             sub_root_note TEXT NOT NULL,
             energy_score REAL NOT NULL,
@@ -127,6 +129,31 @@ fn migrate(conn: &Connection) -> Result<(), DbError> {
             updated_utc TEXT NOT NULL
         );",
     )?;
+    let mut has_first_beat = false;
+    let mut has_first_downbeat = false;
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(tracks)")?;
+        let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for col in cols {
+            match col?.as_str() {
+                "first_beat_sec" => has_first_beat = true,
+                "first_downbeat_sec" => has_first_downbeat = true,
+                _ => {}
+            }
+        }
+    }
+    if !has_first_beat {
+        conn.execute(
+            "ALTER TABLE tracks ADD COLUMN first_beat_sec REAL NOT NULL DEFAULT 0.0",
+            [],
+        )?;
+    }
+    if !has_first_downbeat {
+        conn.execute(
+            "ALTER TABLE tracks ADD COLUMN first_downbeat_sec REAL NOT NULL DEFAULT 0.0",
+            [],
+        )?;
+    }
     conn.execute(
         "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?1)",
         params![SCHEMA_VERSION.to_string()],
@@ -148,11 +175,12 @@ pub fn upsert_track_bundle(conn: &Connection, b: &TrackUpsertBundle) -> Result<(
         "INSERT INTO tracks (
             track_id, sha256_16, rel_path, abs_path, title, artist, album, genre, year,
             codec, bitrate_kbps, sample_rate, bit_depth, quality_tier, file_size_bytes, mtime_unix,
-            duration_sec, bpm, camelot_key, sub_root_note, energy_score, lufs_integrated,
-            true_peak_dbtp, norm_gain_db, vocal_overall, sub_ratio, perc_ratio, centroid_hz,
-            dup_group, dj_bin, hot_cues_json, phrases_json, timbral_vec_f32, updated_utc
+            duration_sec, bpm, first_beat_sec, first_downbeat_sec, camelot_key, sub_root_note,
+            energy_score, lufs_integrated, true_peak_dbtp, norm_gain_db, vocal_overall, sub_ratio,
+            perc_ratio, centroid_hz, dup_group, dj_bin, hot_cues_json, phrases_json,
+            timbral_vec_f32, updated_utc
         ) VALUES (
-            ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34
+            ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36
         )
         ON CONFLICT(track_id) DO UPDATE SET
             sha256_16=excluded.sha256_16, rel_path=excluded.rel_path, abs_path=excluded.abs_path,
@@ -160,7 +188,9 @@ pub fn upsert_track_bundle(conn: &Connection, b: &TrackUpsertBundle) -> Result<(
             year=excluded.year, codec=excluded.codec, bitrate_kbps=excluded.bitrate_kbps,
             sample_rate=excluded.sample_rate, bit_depth=excluded.bit_depth, quality_tier=excluded.quality_tier,
             file_size_bytes=excluded.file_size_bytes, mtime_unix=excluded.mtime_unix,
-            duration_sec=excluded.duration_sec, bpm=excluded.bpm, camelot_key=excluded.camelot_key,
+            duration_sec=excluded.duration_sec, bpm=excluded.bpm,
+            first_beat_sec=excluded.first_beat_sec, first_downbeat_sec=excluded.first_downbeat_sec,
+            camelot_key=excluded.camelot_key,
             sub_root_note=excluded.sub_root_note, energy_score=excluded.energy_score,
             lufs_integrated=excluded.lufs_integrated, true_peak_dbtp=excluded.true_peak_dbtp,
             norm_gain_db=excluded.norm_gain_db, vocal_overall=excluded.vocal_overall,
@@ -171,7 +201,8 @@ pub fn upsert_track_bundle(conn: &Connection, b: &TrackUpsertBundle) -> Result<(
         params![
             t.track_id, t.sha256_16, t.rel_path, t.abs_path, t.title, t.artist, t.album, t.genre,
             t.year, t.codec, t.bitrate_kbps, t.sample_rate, t.bit_depth, t.quality_tier,
-            t.file_size_bytes as i64, t.mtime_unix, t.duration_sec, t.bpm, t.camelot_key,
+            t.file_size_bytes as i64, t.mtime_unix, t.duration_sec, t.bpm,
+            t.first_beat_sec, t.first_downbeat_sec, t.camelot_key,
             t.sub_root_note, t.energy_score, t.lufs_integrated, t.true_peak_dbtp, t.norm_gain_db,
             t.vocal_overall, t.sub_ratio, t.perc_ratio, t.centroid_hz, t.dup_group, t.dj_bin,
             cues_json, phrases_json, vec_bytes, now
@@ -212,6 +243,29 @@ pub fn count_tracks(conn: &Connection) -> Result<usize, DbError> {
     Ok(n.max(0) as usize)
 }
 
+pub fn update_track_grid(
+    conn: &Connection,
+    track_id: &str,
+    bpm: f64,
+    first_beat_sec: f64,
+    first_downbeat_sec: f64,
+) -> Result<(), DbError> {
+    let safe_bpm = bpm.clamp(40.0, 240.0);
+    let safe_fb = first_beat_sec.max(0.0);
+    let safe_fd = first_downbeat_sec.max(0.0);
+    let now = chrono::Utc::now().to_rfc3339();
+    let changed = conn.execute(
+        "UPDATE tracks
+         SET bpm = ?1, first_beat_sec = ?2, first_downbeat_sec = ?3, updated_utc = ?4
+         WHERE track_id = ?5",
+        params![safe_bpm, safe_fb, safe_fd, now, track_id],
+    )?;
+    if changed == 0 {
+        return Err(DbError::Sqlite(rusqlite::Error::QueryReturnedNoRows));
+    }
+    Ok(())
+}
+
 pub fn load_tracks(
     conn: &Connection,
     query: Option<&str>,
@@ -223,9 +277,9 @@ pub fn load_tracks(
     let mut stmt = conn.prepare(
         "SELECT track_id, sha256_16, rel_path, abs_path, title, artist, album, genre, year,
                 codec, bitrate_kbps, sample_rate, bit_depth, quality_tier, file_size_bytes, mtime_unix,
-                duration_sec, bpm, camelot_key, sub_root_note, energy_score, lufs_integrated,
-                true_peak_dbtp, norm_gain_db, vocal_overall, sub_ratio, perc_ratio, centroid_hz,
-                dup_group, dj_bin, hot_cues_json, phrases_json, timbral_vec_f32
+                duration_sec, bpm, first_beat_sec, first_downbeat_sec, camelot_key, sub_root_note,
+                energy_score, lufs_integrated, true_peak_dbtp, norm_gain_db, vocal_overall, sub_ratio,
+                perc_ratio, centroid_hz, dup_group, dj_bin, hot_cues_json, phrases_json, timbral_vec_f32
          FROM tracks
          WHERE (?1 = '%%' OR lower(title) LIKE ?1 OR lower(artist) LIKE ?1 OR lower(camelot_key) LIKE ?1 OR lower(genre) LIKE ?1)
            AND (?2 = '' OR dj_bin = ?2)
@@ -233,9 +287,9 @@ pub fn load_tracks(
          LIMIT ?3",
     )?;
     let rows = stmt.query_map(params![q_like, bin_filter, limit as i64], |r| {
-        let cues_str: String = r.get(30)?;
-        let phr_str: String = r.get(31)?;
-        let vec_blob: Vec<u8> = r.get(32)?;
+        let cues_str: String = r.get(32)?;
+        let phr_str: String = r.get(33)?;
+        let vec_blob: Vec<u8> = r.get(34)?;
         let hot_cues: BTreeMap<String, f64> =
             serde_json::from_str(&cues_str).unwrap_or_default();
         let phrases: Vec<PhraseSegment> =
@@ -265,18 +319,20 @@ pub fn load_tracks(
             mtime_unix: r.get(15)?,
             duration_sec: r.get(16)?,
             bpm: r.get(17)?,
-            camelot_key: r.get(18)?,
-            sub_root_note: r.get(19)?,
-            energy_score: r.get(20)?,
-            lufs_integrated: r.get(21)?,
-            true_peak_dbtp: r.get(22)?,
-            norm_gain_db: r.get(23)?,
-            vocal_overall: r.get(24)?,
-            sub_ratio: r.get(25)?,
-            perc_ratio: r.get(26)?,
-            centroid_hz: r.get(27)?,
-            dup_group: r.get(28)?,
-            dj_bin: r.get(29)?,
+            first_beat_sec: r.get(18)?,
+            first_downbeat_sec: r.get(19)?,
+            camelot_key: r.get(20)?,
+            sub_root_note: r.get(21)?,
+            energy_score: r.get(22)?,
+            lufs_integrated: r.get(23)?,
+            true_peak_dbtp: r.get(24)?,
+            norm_gain_db: r.get(25)?,
+            vocal_overall: r.get(26)?,
+            sub_ratio: r.get(27)?,
+            perc_ratio: r.get(28)?,
+            centroid_hz: r.get(29)?,
+            dup_group: r.get(30)?,
+            dj_bin: r.get(31)?,
             hot_cues,
             phrases,
             timbral_vec,
@@ -369,60 +425,136 @@ pub fn refresh_duplicate_groups(conn: &Connection) -> Result<usize, DbError> {
 }
 
 /// Read-only importer for legacy `dj_brain.db` databases (strictly `WHERE bucket = 'TRACKS'`).
+/// Reads directly from `track_analysis` (and joins `dj_bins` when present).
 pub fn import_legacy_dj_brain_db(legacy_db: &Path, dst_conn: &Connection) -> Result<usize, DbError> {
     let ro = Connection::open_with_flags(
         legacy_db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    let mut stmt = ro.prepare(
-        "SELECT t.cluster_id, COALESCE(t.sha256, ''), COALESCE(t.filename, ''), COALESCE(t.dest_path, ''),
-                COALESCE(t.title, ''), COALESCE(t.artist, ''), COALESCE(t.album, ''), COALESCE(t.genre, ''),
-                COALESCE(t.duration_s, 0.0), COALESCE(a.bpm, 120.0), COALESCE(a.camelot_key, ''),
-                COALESCE(a.sub_root_note, ''), COALESCE(a.energy_score, 0.5),
-                COALESCE(a.lufs_integrated, -12.0), COALESCE(a.vocal_overall, 0.2),
-                COALESCE(a.sub_ratio, 0.2), COALESCE(a.perc_ratio, 0.3), COALESCE(a.centroid_hz, 1500.0)
-         FROM track_ledger t
-         LEFT JOIN track_analysis a ON a.cluster_id = t.cluster_id
-         WHERE t.bucket = 'TRACKS'",
-    )?;
+    let has_dj_bins: bool = ro
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='dj_bins'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0;
+    let sql = if has_dj_bins {
+        "SELECT a.cluster_id, COALESCE(a.sha256, ''), COALESCE(a.filename, ''), COALESCE(a.dest_path, ''),
+                COALESCE(a.title, ''), COALESCE(a.artist, ''), COALESCE(a.album, ''), COALESCE(a.genre, ''),
+                COALESCE(CAST(a.year AS INTEGER), 0), COALESCE(a.codec, 'legacy'),
+                COALESCE(CAST(ROUND(a.bitrate_kbps) AS INTEGER), 0),
+                COALESCE(a.q_label, 'Imported (Legacy)'),
+                COALESCE(a.duration_s, 0.0), COALESCE(a.bpm, 120.0),
+                COALESCE(a.first_downbeat_sec, 0.0), COALESCE(a.camelot_key, ''),
+                COALESCE(a.sub_root_note, ''), COALESCE(a.lufs_integrated, -12.0),
+                COALESCE(a.true_peak_dbtp, -1.0), COALESCE(a.rg_gain_db, 0.0),
+                COALESCE(a.vocal_overall, 0.2), COALESCE(a.band_sub_20_80_pct, 20.0),
+                COALESCE(a.hpss_percussive_ratio, 0.3), COALESCE(a.spectral_centroid_hz, 1500.0),
+                COALESCE(a.cue_a_sec, -1.0), COALESCE(a.cue_b_sec, -1.0),
+                COALESCE(a.cue_c_sec, -1.0), COALESCE(a.cue_d_sec, -1.0),
+                COALESCE(a.cue_e_sec, -1.0), COALESCE(a.cue_f_sec, -1.0),
+                COALESCE(a.cue_g_sec, -1.0), COALESCE(a.cue_h_sec, -1.0),
+                COALESCE(b.energy_score, -1.0), COALESCE(b.sonic_bin, '')
+         FROM track_analysis a
+         LEFT JOIN dj_bins b ON b.cluster_id = a.cluster_id
+         WHERE a.bucket = 'TRACKS'"
+    } else {
+        "SELECT a.cluster_id, COALESCE(a.sha256, ''), COALESCE(a.filename, ''), COALESCE(a.dest_path, ''),
+                COALESCE(a.title, ''), COALESCE(a.artist, ''), COALESCE(a.album, ''), COALESCE(a.genre, ''),
+                COALESCE(CAST(a.year AS INTEGER), 0), COALESCE(a.codec, 'legacy'),
+                COALESCE(CAST(ROUND(a.bitrate_kbps) AS INTEGER), 0),
+                COALESCE(a.q_label, 'Imported (Legacy)'),
+                COALESCE(a.duration_s, 0.0), COALESCE(a.bpm, 120.0),
+                COALESCE(a.first_downbeat_sec, 0.0), COALESCE(a.camelot_key, ''),
+                COALESCE(a.sub_root_note, ''), COALESCE(a.lufs_integrated, -12.0),
+                COALESCE(a.true_peak_dbtp, -1.0), COALESCE(a.rg_gain_db, 0.0),
+                COALESCE(a.vocal_overall, 0.2), COALESCE(a.band_sub_20_80_pct, 20.0),
+                COALESCE(a.hpss_percussive_ratio, 0.3), COALESCE(a.spectral_centroid_hz, 1500.0),
+                COALESCE(a.cue_a_sec, -1.0), COALESCE(a.cue_b_sec, -1.0),
+                COALESCE(a.cue_c_sec, -1.0), COALESCE(a.cue_d_sec, -1.0),
+                COALESCE(a.cue_e_sec, -1.0), COALESCE(a.cue_f_sec, -1.0),
+                COALESCE(a.cue_g_sec, -1.0), COALESCE(a.cue_h_sec, -1.0),
+                -1.0, ''
+         FROM track_analysis a
+         WHERE a.bucket = 'TRACKS'"
+    };
+    let mut stmt = ro.prepare(sql)?;
     let rows = stmt.query_map([], |r| {
-        let bpm: f64 = r.get(9)?;
-        let energy: f64 = r.get(12)?;
-        let vocal: f64 = r.get(14)?;
-        let sub_r: f64 = r.get(15)?;
-        let perc_r: f64 = r.get(16)?;
+        let sha_raw: String = r.get(1)?;
+        let sha256_16: String = sha_raw.chars().take(16).collect();
+        let dur: f64 = r.get(12)?;
+        let bpm: f64 = r.get(13)?;
+        let first_downbeat: f64 = r.get::<_, f64>(14)?.max(0.0);
+        let lufs: f64 = r.get(17)?;
+        let true_peak: f64 = r.get(18)?;
+        let rg_gain: f64 = r.get(19)?;
+        let vocal: f64 = r.get::<_, f64>(20)?.clamp(0.0, 1.0);
+        let sub_r: f64 = (r.get::<_, f64>(21)? / 100.0).clamp(0.0, 1.0);
+        let perc_r: f64 = r.get::<_, f64>(22)?.clamp(0.0, 1.0);
+        let centroid: f64 = r.get(23)?;
+        let bin_energy: f64 = r.get(32)?;
+        let energy = if bin_energy >= 0.0 && bin_energy.is_finite() {
+            bin_energy.clamp(0.05, 0.99)
+        } else {
+            (((lufs + 24.0) / 18.0) * 0.6 + perc_r * 0.4).clamp(0.05, 0.99)
+        };
+        let bin_label: String = r.get(33)?;
+        let dj_bin = if !bin_label.trim().is_empty() {
+            bin_label
+        } else {
+            classify_dj_bin(energy, bpm, vocal, sub_r, perc_r).to_string()
+        };
+        let mut hot_cues = BTreeMap::new();
+        for (slot, col_idx) in ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']
+            .into_iter()
+            .zip(24usize..32usize)
+        {
+            let sec: f64 = r.get(col_idx)?;
+            if sec.is_finite() && sec >= 0.0 && (dur <= 0.0 || sec <= dur) {
+                hot_cues.insert(slot.to_string(), (sec * 100.0).round() / 100.0);
+            }
+        }
+        let q_tier_raw: String = r.get(11)?;
+        let quality_tier = if q_tier_raw.trim().is_empty() {
+            "Imported (Legacy)".to_string()
+        } else {
+            q_tier_raw
+        };
         Ok(TrackSummary {
             track_id: r.get(0)?,
-            sha256_16: r.get(1)?,
+            sha256_16,
             rel_path: r.get(2)?,
             abs_path: r.get(3)?,
             title: r.get(4)?,
             artist: r.get(5)?,
             album: r.get(6)?,
             genre: r.get(7)?,
-            year: 0,
-            codec: "legacy".to_string(),
-            bitrate_kbps: 0,
+            year: r.get(8)?,
+            codec: r.get(9)?,
+            bitrate_kbps: r.get::<_, i64>(10)?.max(0) as u32,
             sample_rate: 44100,
             bit_depth: 16,
-            quality_tier: "Imported (Legacy)".to_string(),
+            quality_tier,
             file_size_bytes: 0,
             mtime_unix: 0,
-            duration_sec: r.get(8)?,
+            duration_sec: dur,
             bpm,
-            camelot_key: r.get(10)?,
-            sub_root_note: r.get(11)?,
+            first_beat_sec: first_downbeat,
+            first_downbeat_sec: first_downbeat,
+            camelot_key: r.get(15)?,
+            sub_root_note: r.get(16)?,
             energy_score: energy,
-            lufs_integrated: r.get(13)?,
-            true_peak_dbtp: -1.0,
-            norm_gain_db: 0.0,
+            lufs_integrated: lufs,
+            true_peak_dbtp: true_peak,
+            norm_gain_db: rg_gain,
             vocal_overall: vocal,
             sub_ratio: sub_r,
             perc_ratio: perc_r,
-            centroid_hz: r.get(17)?,
+            centroid_hz: centroid,
             dup_group: String::new(),
-            dj_bin: classify_dj_bin(energy, bpm, vocal, sub_r, perc_r).to_string(),
-            hot_cues: BTreeMap::new(),
+            dj_bin,
+            hot_cues,
             phrases: Vec::new(),
             timbral_vec: Vec::new(),
         })
@@ -448,4 +580,90 @@ pub fn import_legacy_dj_brain_db(legacy_db: &Path, dst_conn: &Connection) -> Res
         imported += 1;
     }
     Ok(imported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_v1_schema_and_imports_legacy_track_analysis() {
+        let dir = std::env::temp_dir().join(format!("djbrain-db-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_p = dir.join("studio.db");
+        {
+            // Simulate a v1 studio DB lacking first_beat_sec / first_downbeat_sec.
+            let c = Connection::open(&db_p).unwrap();
+            c.execute_batch(
+                "CREATE TABLE tracks (
+                    track_id TEXT PRIMARY KEY, sha256_16 TEXT NOT NULL, rel_path TEXT NOT NULL,
+                    abs_path TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL,
+                    album TEXT NOT NULL, genre TEXT NOT NULL, year INTEGER NOT NULL,
+                    codec TEXT NOT NULL, bitrate_kbps INTEGER NOT NULL, sample_rate INTEGER NOT NULL,
+                    bit_depth INTEGER NOT NULL, quality_tier TEXT NOT NULL, file_size_bytes INTEGER NOT NULL,
+                    mtime_unix INTEGER NOT NULL, duration_sec REAL NOT NULL, bpm REAL NOT NULL,
+                    camelot_key TEXT NOT NULL, sub_root_note TEXT NOT NULL, energy_score REAL NOT NULL,
+                    lufs_integrated REAL NOT NULL, true_peak_dbtp REAL NOT NULL, norm_gain_db REAL NOT NULL,
+                    vocal_overall REAL NOT NULL, sub_ratio REAL NOT NULL, perc_ratio REAL NOT NULL,
+                    centroid_hz REAL NOT NULL, dup_group TEXT NOT NULL DEFAULT '', dj_bin TEXT NOT NULL,
+                    hot_cues_json TEXT NOT NULL, phrases_json TEXT NOT NULL, timbral_vec_f32 BLOB NOT NULL,
+                    updated_utc TEXT NOT NULL
+                );
+                INSERT INTO tracks VALUES (
+                    'TRK-OLD','abc','old.wav','/old.wav','Old','Art','','',2024,'wav',1411,44100,16,'S',
+                    100,1,120.0,128.0,'8A','A1',0.7,-8.0,-1.0,0.0,0.2,0.3,0.4,1500.0,'','Peak','{}','[]',X'','now'
+                );",
+            )
+            .unwrap();
+        }
+        let studio = open_studio_db(&db_p).unwrap();
+        let tracks = load_tracks(&studio, None, None, 10).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].track_id, "TRK-OLD");
+        update_track_grid(&studio, "TRK-OLD", 132.25, 0.35, 1.25).unwrap();
+        let tracks2 = load_tracks(&studio, None, None, 10).unwrap();
+        assert!((tracks2[0].bpm - 132.25).abs() < 1e-6);
+        assert!((tracks2[0].first_beat_sec - 0.35).abs() < 1e-6);
+        assert!((tracks2[0].first_downbeat_sec - 1.25).abs() < 1e-6);
+
+        // Simulate legacy dj_brain.db using track_analysis + dj_bins.
+        let leg_p = dir.join("legacy.db");
+        {
+            let leg = Connection::open(&leg_p).unwrap();
+            leg.execute_batch(
+                "CREATE TABLE track_analysis (
+                    cluster_id TEXT, bucket TEXT, filename TEXT, dest_path TEXT, artist TEXT, title TEXT,
+                    album TEXT, year TEXT, genre TEXT, q_label TEXT, codec TEXT, bitrate_kbps REAL,
+                    duration_s REAL, sha256 TEXT, lufs_integrated REAL, rg_gain_db REAL, true_peak_dbtp REAL,
+                    band_sub_20_80_pct REAL, spectral_centroid_hz REAL, hpss_percussive_ratio REAL,
+                    bpm REAL, first_downbeat_sec REAL, camelot_key TEXT, sub_root_note TEXT,
+                    cue_a_sec REAL, cue_b_sec REAL, cue_c_sec REAL, cue_d_sec REAL,
+                    cue_e_sec REAL, cue_f_sec REAL, cue_g_sec REAL, cue_h_sec REAL,
+                    vocal_overall REAL
+                );
+                CREATE TABLE dj_bins (cluster_id TEXT, energy_score REAL, sonic_bin TEXT);
+                INSERT INTO track_analysis VALUES (
+                    'CLU-1','TRACKS','a.m4a','/a.m4a','Knock2','dashstar','EP','2023','Bass House',
+                    'AAC256','aac',256.0,140.0,'0123456789abcdef99',-5.2,-3.8,1.1,72.0,3200.0,0.4,
+                    125.65,0.98,'8B','E1',0.98,16.2,37.1,46.9,103.8,119.2,127.7,139.0,0.18
+                );
+                INSERT INTO track_analysis VALUES (
+                    'CLU-2','DUP','b.m4a','/b.m4a','Skip','Me','','2023','','','aac',128.0,
+                    100.0,'ff',-8.0,0.0,0.0,30.0,1000.0,0.2,120.0,0.0,'1A','C1',
+                    0.0,-1.0,-1.0,-1.0,-1.0,-1.0,-1.0,-1.0,0.1
+                );
+                INSERT INTO dj_bins VALUES ('CLU-1', 0.88, 'Peak Weapons');",
+            )
+            .unwrap();
+        }
+        let n = import_legacy_dj_brain_db(&leg_p, &studio).unwrap();
+        assert_eq!(n, 1);
+        let imported = load_tracks(&studio, Some("dashstar"), None, 10).unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].hot_cues.len(), 8);
+        assert!((imported[0].first_downbeat_sec - 0.98).abs() < 1e-6);
+        assert!((imported[0].sub_ratio - 0.72).abs() < 1e-6);
+        assert_eq!(imported[0].dj_bin, "Peak Weapons");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

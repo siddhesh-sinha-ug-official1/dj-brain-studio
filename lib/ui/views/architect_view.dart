@@ -12,12 +12,14 @@ class ArchitectView extends StatefulWidget {
     required this.tracks,
     required this.onPlanReady,
     required this.onLoadToDeck,
+    this.onOpenInTimeline,
   });
 
   final StudioEngineService engine;
   final List<TrackRecord> tracks;
   final ValueChanged<SetPlanView> onPlanReady;
   final void Function(int deck, TrackRecord track) onLoadToDeck;
+  final VoidCallback? onOpenInTimeline;
 
   @override
   State<ArchitectView> createState() => _ArchitectViewState();
@@ -246,12 +248,19 @@ class _ArchitectViewState extends State<ArchitectView> {
                         icon: const Icon(Icons.shuffle_rounded, size: 16),
                         label: const Text('Remix'),
                       ),
-                      if (_plan != null)
+                      if (_plan != null) ...[
                         FilledButton.tonalIcon(
                           onPressed: _loadPlanToDecks,
                           icon: const Icon(Icons.queue_music_rounded, size: 16),
                           label: const Text('Load Decks 1–4'),
                         ),
+                        if (widget.onOpenInTimeline != null)
+                          OutlinedButton.icon(
+                            onPressed: widget.onOpenInTimeline,
+                            icon: const Icon(Icons.view_timeline_rounded, size: 16),
+                            label: const Text('Open in Timeline'),
+                          ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 10),

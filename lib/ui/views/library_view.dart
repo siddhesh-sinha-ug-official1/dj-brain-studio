@@ -45,6 +45,19 @@ class _LibraryViewState extends State<LibraryView> {
     widget.engine.invoke({'cmd': 'scan_folder', 'folder': folder});
   }
 
+  void _reanalyzeGrids() {
+    var folder = widget.snapshot.libraryRoot;
+    if (folder.isEmpty) {
+      final picked = widget.engine.invoke({
+        'cmd': 'pick_folder',
+        'title': 'Select Music Library Folder to Re-analyze Grids',
+      });
+      folder = (picked['path'] as String?) ?? '';
+    }
+    if (folder.isEmpty) return;
+    widget.engine.invoke({'cmd': 'scan_folder', 'folder': folder, 'force_reanalyze': true});
+  }
+
   void _importLegacyDb() {
     final picked = widget.engine.invoke({
       'cmd': 'pick_open_file',
@@ -83,6 +96,11 @@ class _LibraryViewState extends State<LibraryView> {
                 onPressed: widget.snapshot.scanRunning ? null : _pickAndScan,
                 icon: const Icon(Icons.folder_open_rounded, size: 18),
                 label: const Text('Scan Music Folder'),
+              ),
+              OutlinedButton.icon(
+                onPressed: widget.snapshot.scanRunning ? null : _reanalyzeGrids,
+                icon: const Icon(Icons.grid_on_rounded, size: 16),
+                label: const Text('Re-analyze Grids'),
               ),
               if (widget.snapshot.scanRunning)
                 OutlinedButton.icon(

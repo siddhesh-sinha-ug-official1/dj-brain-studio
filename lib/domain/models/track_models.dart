@@ -37,6 +37,8 @@ class TrackRecord {
     required this.qualityTier,
     required this.durationSec,
     required this.bpm,
+    this.firstBeatSec = 0,
+    this.firstDownbeatSec = 0,
     required this.camelotKey,
     required this.subRootNote,
     required this.energyScore,
@@ -65,6 +67,8 @@ class TrackRecord {
   final String qualityTier;
   final double durationSec;
   final double bpm;
+  final double firstBeatSec;
+  final double firstDownbeatSec;
   final String camelotKey;
   final String subRootNote;
   final double energyScore;
@@ -96,6 +100,8 @@ class TrackRecord {
       qualityTier: (j['quality_tier'] as String?) ?? '',
       durationSec: (j['duration_sec'] as num? ?? 0).toDouble(),
       bpm: (j['bpm'] as num? ?? 120).toDouble(),
+      firstBeatSec: (j['first_beat_sec'] as num? ?? 0).toDouble(),
+      firstDownbeatSec: (j['first_downbeat_sec'] as num? ?? 0).toDouble(),
       camelotKey: (j['camelot_key'] as String?) ?? '',
       subRootNote: (j['sub_root_note'] as String?) ?? '',
       energyScore: (j['energy_score'] as num? ?? 0.5).toDouble(),
@@ -322,20 +328,39 @@ class AuditionResultView {
 class DeckSnapshotView {
   const DeckSnapshotView({
     this.loaded = false,
+    this.loading = false,
     this.playing = false,
     this.keyLock = true,
     this.muted = false,
     this.solo = false,
+    this.syncEnabled = false,
+    this.quantize = true,
+    this.eqKillBits = 0,
+    this.cfAssign = 0,
+    this.loopEnabled = false,
+    this.barBeat = 1,
     this.playheadSec = 0,
     this.durationSec = 0,
     this.bpm = 0,
+    this.firstBeatSec = 0,
+    this.firstDownbeatSec = 0,
     this.rate = 1,
+    this.keyShiftSemitones = 0,
     this.gainDb = 0,
     this.eqLowDb = 0,
     this.eqMidDb = 0,
     this.eqHighDb = 0,
-    this.hpfHz = 20,
-    this.lpfHz = 20000,
+    this.filterVal = 0,
+    this.fxSend = 0,
+    this.loopStartSec = 0,
+    this.loopEndSec = 0,
+    this.loopBeats = 16,
+    this.beatPhase = 0,
+    this.phaseOffsetBeats = 0,
+    this.stemVoc = 1,
+    this.stemMel = 1,
+    this.stemBas = 1,
+    this.stemDrm = 1,
     this.peakL = 0,
     this.peakR = 0,
     this.trackId = '',
@@ -346,20 +371,39 @@ class DeckSnapshotView {
   });
 
   final bool loaded;
+  final bool loading;
   final bool playing;
   final bool keyLock;
   final bool muted;
   final bool solo;
+  final bool syncEnabled;
+  final bool quantize;
+  final int eqKillBits;
+  final int cfAssign;
+  final bool loopEnabled;
+  final int barBeat;
   final double playheadSec;
   final double durationSec;
   final double bpm;
+  final double firstBeatSec;
+  final double firstDownbeatSec;
   final double rate;
+  final double keyShiftSemitones;
   final double gainDb;
   final double eqLowDb;
   final double eqMidDb;
   final double eqHighDb;
-  final double hpfHz;
-  final double lpfHz;
+  final double filterVal;
+  final double fxSend;
+  final double loopStartSec;
+  final double loopEndSec;
+  final double loopBeats;
+  final double beatPhase;
+  final double phaseOffsetBeats;
+  final double stemVoc;
+  final double stemMel;
+  final double stemBas;
+  final double stemDrm;
   final double peakL;
   final double peakR;
   final String trackId;
@@ -367,6 +411,11 @@ class DeckSnapshotView {
   final String artist;
   final String camelotKey;
   final String subRootNote;
+
+  bool get killLow => (eqKillBits & 1) != 0;
+  bool get killMid => (eqKillBits & 2) != 0;
+  bool get killHigh => (eqKillBits & 4) != 0;
+  double get effectiveBpm => bpm * rate;
 }
 
 class EngineSnapshotView {
@@ -376,16 +425,28 @@ class EngineSnapshotView {
     this.audioHeadless = false,
     this.scanRunning = false,
     this.renderRunning = false,
+    this.timelineLoaded = false,
+    this.timelinePlaying = false,
+    this.auditionPlaying = false,
+    this.cfMode = 0,
+    this.masterDeck = -1,
+    this.fxMode = 0,
     this.masterBpm = 124,
     this.masterGainDb = 0,
     this.masterPeakL = 0,
     this.masterPeakR = 0,
+    this.crossfader = 0,
+    this.fxBeats = 1,
+    this.fxWet = 0.35,
+    this.timelinePosSec = 0,
+    this.timelineDurationSec = 0,
     this.trackCount = 0,
     this.scanDone = 0,
     this.scanTotal = 0,
     this.scanErrors = 0,
     this.renderProgressPct = 0,
     this.dbRevision = 0,
+    this.audioSampleRate = 44100,
     this.dbPath = '',
     this.libraryRoot = '',
     this.scanCurrent = '',
@@ -403,16 +464,28 @@ class EngineSnapshotView {
   final bool audioHeadless;
   final bool scanRunning;
   final bool renderRunning;
+  final bool timelineLoaded;
+  final bool timelinePlaying;
+  final bool auditionPlaying;
+  final int cfMode;
+  final int masterDeck;
+  final int fxMode;
   final double masterBpm;
   final double masterGainDb;
   final double masterPeakL;
   final double masterPeakR;
+  final double crossfader;
+  final double fxBeats;
+  final double fxWet;
+  final double timelinePosSec;
+  final double timelineDurationSec;
   final int trackCount;
   final int scanDone;
   final int scanTotal;
   final int scanErrors;
   final double renderProgressPct;
   final int dbRevision;
+  final int audioSampleRate;
   final String dbPath;
   final String libraryRoot;
   final String scanCurrent;

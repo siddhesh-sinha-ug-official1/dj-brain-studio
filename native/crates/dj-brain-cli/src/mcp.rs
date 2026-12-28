@@ -2,8 +2,9 @@
 //! All diagnostics go strictly to stderr; stdout carries newline-delimited JSON-RPC frames only.
 
 use dj_brain_core::{
-    compute_sonic_dna, generate_set, load_taste_ratings, load_tracks, open_studio_db,
-    score_palette_preferences, score_transition, validate_safe_file_path,
+    MixProject, atomic_write_bytes, compute_sonic_dna, generate_set, load_taste_ratings,
+    load_tracks, open_studio_db, score_palette_preferences, score_transition, update_track_grid,
+    validate_mix_project, validate_safe_file_path,
 };
 use dj_brain_dsp::{audition_merge, render_mix_project, scan_library_folder};
 use dj_brain_export::{
@@ -24,7 +25,8 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "folder": { "type": "string", "description": "Absolute path to music library folder." },
                     "db_path": { "type": "string", "description": "Optional SQLite DB path override." },
-                    "target_lufs": { "type": "number", "default": -9.0 }
+                    "target_lufs": { "type": "number", "default": -9.0 },
+                    "force_reanalyze": { "type": "boolean", "default": false }
                 }
             }
         },
@@ -129,6 +131,33 @@ fn tool_definitions() -> Value {
                     "db_path": { "type": "string" }
                 }
             }
+        },
+        {
+            "name": "edit_track_grid",
+            "description": "Update a track's BPM, first beat anchor, and first downbeat anchor in the SQLite database.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["track_id", "bpm", "first_beat_sec", "first_downbeat_sec"],
+                "properties": {
+                    "track_id": { "type": "string" },
+                    "bpm": { "type": "number" },
+                    "first_beat_sec": { "type": "number" },
+                    "first_downbeat_sec": { "type": "number" },
+                    "db_path": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "save_mix_project",
+            "description": "Validate and atomically save a MixProject v1 JSON file to disk.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["project", "out_path"],
+                "properties": {
+                    "project": { "type": "object" },
+                    "out_path": { "type": "string" }
+                }
+            }
         }
     ])
 }
@@ -147,7 +176,8 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
                 .ok_or("Missing required argument: folder")?;
             let safe_folder = validate_safe_file_path(folder).map_err(|e| e.to_string())?;
             let lufs = args.get("target_lufs").and_then(Value::as_f64).unwrap_or(-9.0);
-            let rep = scan_library_folder(&safe_folder, &db_path, lufs, None, |_, _, _, _| {})?;
+            let force = args.get("force_reanalyze").and_then(Value::as_bool).unwrap_or(false);
+            let rep = scan_library_folder(&safe_folder, &db_path, lufs, force, None, |_, _, _, _| {})?;
             serde_json::to_value(rep).map_err(|e| e.to_string())
         }
         "search_tracks" => {
@@ -262,6 +292,58 @@ fn call_tool(name: &str, args: &Value, default_db: &Path, default_hiby: &str) ->
             }
             .map_err(|e| e.to_string())?;
             serde_json::to_value(stats).map_err(|e| e.to_string())
+        }
+        "edit_track_grid" => {
+            let tid = args
+                .get("track_id")
+                .and_then(Value::as_str)
+                .ok_or("Missing required argument: track_id")?;
+            let bpm = args
+                .get("bpm")
+                .and_then(Value::as_f64)
+                .ok_or("Missing required argument: bpm")?;
+            let fb = args
+                .get("first_beat_sec")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .max(0.0);
+            let fd = args
+                .get("first_downbeat_sec")
+                .and_then(Value::as_f64)
+                .unwrap_or(fb)
+                .max(0.0);
+            if !bpm.is_finite() || !(40.0..=240.0).contains(&bpm) {
+                return Err("bpm must be between 40 and 240".to_string());
+            }
+            let conn = open_studio_db(&db_path).map_err(|e| e.to_string())?;
+            update_track_grid(&conn, tid, bpm, fb, fd).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "ok": true,
+                "track_id": tid,
+                "bpm": bpm,
+                "first_beat_sec": fb,
+                "first_downbeat_sec": fd
+            }))
+        }
+        "save_mix_project" => {
+            let out_raw = args
+                .get("out_path")
+                .and_then(Value::as_str)
+                .ok_or("Missing required argument: out_path")?;
+            let safe_out = validate_safe_file_path(out_raw).map_err(|e| e.to_string())?;
+            let proj_val = args
+                .get("project")
+                .ok_or("Missing required argument: project")?;
+            let project: MixProject =
+                serde_json::from_value(proj_val.clone()).map_err(|e| e.to_string())?;
+            validate_mix_project(&project)?;
+            let data = serde_json::to_vec_pretty(&project).map_err(|e| e.to_string())?;
+            atomic_write_bytes(&safe_out, &data).map_err(|e| e.to_string())?;
+            Ok(json!({
+                "ok": true,
+                "out_path": safe_out.to_string_lossy(),
+                "clips": project.clips.len()
+            }))
         }
         _ => Err(format!("Unknown tool: {name}")),
     }

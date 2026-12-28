@@ -1,7 +1,7 @@
 import 'dart:ffi' as ffi;
 
-/// Canonical ABI version mirrored from `native/include/dj_brain_abi.h` (ABI v1).
-const int kDjBrainAbiVersion = 1;
+/// Canonical ABI version mirrored from `native/include/dj_brain_abi.h` (ABI v2).
+const int kDjBrainAbiVersion = 2;
 const int kDjBrainMaxDecks = 4;
 
 final class DjBrainEngineHandle extends ffi.Opaque {}
@@ -9,6 +9,9 @@ final class DjBrainEngineHandle extends ffi.Opaque {}
 final class DjBrainDeckSnapshotC extends ffi.Struct {
   @ffi.Uint8()
   external int loaded;
+
+  @ffi.Uint8()
+  external int loading;
 
   @ffi.Uint8()
   external int playing;
@@ -23,10 +26,22 @@ final class DjBrainDeckSnapshotC extends ffi.Struct {
   external int solo;
 
   @ffi.Uint8()
-  external int pad0;
+  external int syncEnabled;
 
-  @ffi.Uint16()
-  external int pad1;
+  @ffi.Uint8()
+  external int quantize;
+
+  @ffi.Uint8()
+  external int eqKillBits;
+
+  @ffi.Uint8()
+  external int cfAssign;
+
+  @ffi.Uint8()
+  external int loopEnabled;
+
+  @ffi.Uint8()
+  external int barBeat;
 
   @ffi.Float()
   external double playheadSec;
@@ -38,7 +53,16 @@ final class DjBrainDeckSnapshotC extends ffi.Struct {
   external double bpm;
 
   @ffi.Float()
+  external double firstBeatSec;
+
+  @ffi.Float()
+  external double firstDownbeatSec;
+
+  @ffi.Float()
   external double rate;
+
+  @ffi.Float()
+  external double keyShiftSemitones;
 
   @ffi.Float()
   external double gainDb;
@@ -53,10 +77,37 @@ final class DjBrainDeckSnapshotC extends ffi.Struct {
   external double eqHighDb;
 
   @ffi.Float()
-  external double hpfHz;
+  external double filterVal;
 
   @ffi.Float()
-  external double lpfHz;
+  external double fxSend;
+
+  @ffi.Float()
+  external double loopStartSec;
+
+  @ffi.Float()
+  external double loopEndSec;
+
+  @ffi.Float()
+  external double loopBeats;
+
+  @ffi.Float()
+  external double beatPhase;
+
+  @ffi.Float()
+  external double phaseOffsetBeats;
+
+  @ffi.Float()
+  external double stemVoc;
+
+  @ffi.Float()
+  external double stemMel;
+
+  @ffi.Float()
+  external double stemBas;
+
+  @ffi.Float()
+  external double stemDrm;
 
   @ffi.Float()
   external double peakL;
@@ -102,6 +153,30 @@ final class DjBrainEngineSnapshotC extends ffi.Struct {
   @ffi.Uint8()
   external int renderRunning;
 
+  @ffi.Uint8()
+  external int timelineLoaded;
+
+  @ffi.Uint8()
+  external int timelinePlaying;
+
+  @ffi.Uint8()
+  external int auditionPlaying;
+
+  @ffi.Uint8()
+  external int cfMode;
+
+  @ffi.Int8()
+  external int masterDeck;
+
+  @ffi.Uint8()
+  external int fxMode;
+
+  @ffi.Uint8()
+  external int pad0;
+
+  @ffi.Uint8()
+  external int pad1;
+
   @ffi.Float()
   external double masterBpm;
 
@@ -113,6 +188,21 @@ final class DjBrainEngineSnapshotC extends ffi.Struct {
 
   @ffi.Float()
   external double masterPeakR;
+
+  @ffi.Float()
+  external double crossfader;
+
+  @ffi.Float()
+  external double fxBeats;
+
+  @ffi.Float()
+  external double fxWet;
+
+  @ffi.Float()
+  external double timelinePosSec;
+
+  @ffi.Float()
+  external double timelineDurationSec;
 
   @ffi.Uint32()
   external int trackCount;
@@ -131,6 +221,9 @@ final class DjBrainEngineSnapshotC extends ffi.Struct {
 
   @ffi.Uint32()
   external int dbRevision;
+
+  @ffi.Uint32()
+  external int audioSampleRate;
 
   @ffi.Array<ffi.Uint8>(260)
   external ffi.Array<ffi.Uint8> dbPathUtf8;

@@ -2,7 +2,7 @@
 
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
-use lofty::tag::Accessor;
+use lofty::tag::{Accessor, ItemKey};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
@@ -52,6 +52,7 @@ pub struct AudioMetadata {
     pub file_size_bytes: u64,
     pub mtime_unix: i64,
     pub sha256_16: String,
+    pub bpm_tag: Option<f64>,
 }
 
 pub fn sha256_prefix_16(path: &Path) -> Result<String, std::io::Error> {
@@ -129,6 +130,7 @@ pub fn read_metadata(path: &Path) -> AudioMetadata {
         file_size_bytes,
         mtime_unix,
         sha256_16,
+        bpm_tag: None,
     };
 
     if let Ok(tagged) = Probe::open(path).and_then(|p| p.read()) {
@@ -155,6 +157,16 @@ pub fn read_metadata(path: &Path) -> AudioMetadata {
             }
             if let Some(y) = tag.year() {
                 out.year = y as i32;
+            }
+            let raw_bpm = tag
+                .get_string(&ItemKey::Bpm)
+                .or_else(|| tag.get_string(&ItemKey::IntegerBpm));
+            if let Some(s) = raw_bpm
+                && let Ok(val) = s.trim().parse::<f64>()
+                && val.is_finite()
+                && (40.0..=240.0).contains(&val)
+            {
+                out.bpm_tag = Some(val);
             }
         }
     }

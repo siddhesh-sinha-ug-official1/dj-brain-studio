@@ -40,6 +40,8 @@ enum Command {
         db: Option<PathBuf>,
         #[arg(long, default_value_t = -9.0)]
         target_lufs: f64,
+        #[arg(long, default_value_t = false)]
+        force: bool,
     },
     /// Print library Sonic DNA summary
     Dna {
@@ -170,9 +172,10 @@ fn run(cli: Cli) -> i32 {
             folder,
             db,
             target_lufs,
+            force,
         } => {
             let db_p = resolve_db(db);
-            match scan_library_folder(&folder, &db_p, target_lufs, None, |d, t, e, cur| {
+            match scan_library_folder(&folder, &db_p, target_lufs, force, None, |d, t, e, cur| {
                 if t > 0 && (d == t || d % 10 == 0) {
                     eprintln!("[scan] {d}/{t} errors={e} {cur}");
                 }

@@ -12,6 +12,34 @@ class RatePoint {
   Map<String, dynamic> toJson() => {'clip_t_sec': clipTSec, 'rate': rate};
 }
 
+class AutoPoint {
+  const AutoPoint({
+    required this.clipTSec,
+    required this.param,
+    required this.value,
+    this.tension = 0.0,
+  });
+
+  final double clipTSec;
+  final String param;
+  final double value;
+  final double tension;
+
+  factory AutoPoint.fromJson(Map<String, dynamic> j) => AutoPoint(
+    clipTSec: (j['clip_t_sec'] as num).toDouble(),
+    param: j['param'] as String,
+    value: (j['value'] as num).toDouble(),
+    tension: (j['tension'] as num? ?? 0.0).toDouble(),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'clip_t_sec': clipTSec,
+    'param': param,
+    'value': value,
+    'tension': tension,
+  };
+}
+
 class CueJump {
   const CueJump({
     required this.triggerSourceSec,
@@ -77,7 +105,10 @@ class MixClip {
     required this.timelineStartSec,
     required this.sourceInSec,
     required this.sourceOutSec,
+    this.keyLock = true,
+    this.keyShiftSemitones = 0.0,
     this.rateCurve = const [],
+    this.automation = const [],
     this.cueJumps = const [],
   });
 
@@ -87,12 +118,18 @@ class MixClip {
   final double timelineStartSec;
   final double sourceInSec;
   final double sourceOutSec;
+  final bool keyLock;
+  final double keyShiftSemitones;
   final List<RatePoint> rateCurve;
+  final List<AutoPoint> automation;
   final List<CueJump> cueJumps;
 
   factory MixClip.fromJson(Map<String, dynamic> j) {
     final rc = (j['rate_curve'] as List<dynamic>? ?? const [])
         .map((e) => RatePoint.fromJson(e as Map<String, dynamic>))
+        .toList();
+    final auto = (j['automation'] as List<dynamic>? ?? const [])
+        .map((e) => AutoPoint.fromJson(e as Map<String, dynamic>))
         .toList();
     final cj = (j['cue_jumps'] as List<dynamic>? ?? const [])
         .map((e) => CueJump.fromJson(e as Map<String, dynamic>))
@@ -104,10 +141,57 @@ class MixClip {
       timelineStartSec: (j['timeline_start_sec'] as num).toDouble(),
       sourceInSec: (j['source_in_sec'] as num).toDouble(),
       sourceOutSec: (j['source_out_sec'] as num).toDouble(),
+      keyLock: (j['key_lock'] as bool?) ?? true,
+      keyShiftSemitones: (j['key_shift_semitones'] as num? ?? 0.0).toDouble(),
       rateCurve: rc,
+      automation: auto,
       cueJumps: cj,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+    'clip_id': clipId,
+    'track_id': trackId,
+    'deck': deck,
+    'timeline_start_sec': timelineStartSec,
+    'source_in_sec': sourceInSec,
+    'source_out_sec': sourceOutSec,
+    'key_lock': keyLock,
+    'key_shift_semitones': keyShiftSemitones,
+    if (rateCurve.isNotEmpty) 'rate_curve': rateCurve.map((e) => e.toJson()).toList(),
+    if (automation.isNotEmpty) 'automation': automation.map((e) => e.toJson()).toList(),
+    if (cueJumps.isNotEmpty)
+      'cue_jumps': cueJumps
+          .map(
+            (e) => {
+              'trigger_source_sec': e.triggerSourceSec,
+              'target_slot': e.targetSlot,
+              'max_fires': e.maxFires,
+              'xfade_ms': e.xfadeMs,
+            },
+          )
+          .toList(),
+  };
+
+  MixClip copyWith({
+    int? deck,
+    double? timelineStartSec,
+    double? sourceInSec,
+    double? sourceOutSec,
+    List<AutoPoint>? automation,
+  }) => MixClip(
+    clipId: clipId,
+    trackId: trackId,
+    deck: deck ?? this.deck,
+    timelineStartSec: timelineStartSec ?? this.timelineStartSec,
+    sourceInSec: sourceInSec ?? this.sourceInSec,
+    sourceOutSec: sourceOutSec ?? this.sourceOutSec,
+    keyLock: keyLock,
+    keyShiftSemitones: keyShiftSemitones,
+    rateCurve: rateCurve,
+    automation: automation ?? this.automation,
+    cueJumps: cueJumps,
+  );
 }
 
 class MixProjectModel {
@@ -145,6 +229,29 @@ class MixProjectModel {
         .toList(),
     rawJson: j,
   );
+
+  Map<String, dynamic> toJson() {
+    final base = Map<String, dynamic>.from(rawJson);
+    base['schema_version'] = schemaVersion;
+    base['project_id'] = projectId;
+    base['title'] = title;
+    base['sample_rate'] = sampleRate;
+    base['bpm_nominal'] = bpmNominal;
+    base['clips'] = clips.map((c) => c.toJson()).toList();
+    return base;
+  }
+
+  MixProjectModel copyWith({List<MixClip>? clips, String? title, double? bpmNominal}) =>
+      MixProjectModel(
+        schemaVersion: schemaVersion,
+        projectId: projectId,
+        title: title ?? this.title,
+        sampleRate: sampleRate,
+        bpmNominal: bpmNominal ?? this.bpmNominal,
+        tracks: tracks,
+        clips: clips ?? this.clips,
+        rawJson: rawJson,
+      );
 }
 
 class FlattenedSegment {

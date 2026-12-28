@@ -10,4 +10,5 @@ cpal.workspace = true
 dj-brain-core = { path = "../dj-brain-core" }
 dj-brain-dsp = { path = "../dj-brain-dsp" }
 parking_lot.workspace = true
+signalsmith-stretch-rust.workspace = true
 thiserror.workspace = true

@@ -115,7 +115,8 @@ pub fn export_rekordbox_xml(
             xml_escape(&loc),
         ));
         xml.push_str(&format!(
-            "      <TEMPO Inizio=\"0.000\" Bpm=\"{:.2}\" Metro=\"4/4\" Battito=\"1\"/>\n",
+            "      <TEMPO Inizio=\"{:.3}\" Bpm=\"{:.2}\" Metro=\"4/4\" Battito=\"1\"/>\n",
+            t.first_downbeat_sec.max(0.0),
             t.bpm.max(40.0)
         ));
         for (c_idx, (slot, &sec)) in t.hot_cues.iter().take(max_cues).enumerate() {

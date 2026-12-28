@@ -19,8 +19,10 @@ use std::io::Write;
 use std::path::Path;
 
 pub const ANALYSIS_SR: u32 = 16_384;
-pub const HOP_SAMPLES: usize = 256; // 16384 / 256 = exact 64.000 Hz frame rate
+pub const HOP_SAMPLES: usize = 256; // 16384 / 256 = exact 64.000 Hz waveform frame rate
+pub const HOP_ONSET: usize = 64; // 16384 / 64 = exact 256.000 Hz onset/beatgrid frame rate
 const FFT_SIZE: usize = 1024;
+const ONSET_FFT_SIZE: usize = 512;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Biquad {
@@ -257,39 +259,305 @@ fn compute_rgb3(col_major_16: &[u8], n_bins: usize) -> Vec<u8> {
     rgb
 }
 
-fn estimate_bpm(flux: &[f64], fps: f64) -> f64 {
-    if flux.len() < 128 {
-        return 120.0;
+/// Compute 256 Hz weighted multi-band log-compressed onset envelopes:
+/// `(full_onset, kick_sub_onset)` where kick/sub targets `< 200 Hz` and perc targets `200..4000 Hz`.
+fn compute_onset_envelopes(mono: &[f32]) -> (Vec<f64>, Vec<f64>) {
+    let n_frames = (mono.len().saturating_sub(ONSET_FFT_SIZE)) / HOP_ONSET;
+    if n_frames < 16 {
+        return (Vec::new(), Vec::new());
     }
-    let min_bpm = 72.0_f64;
-    let max_bpm = 175.0_f64;
-    let lag_min = ((fps * 60.0) / max_bpm).round().max(1.0) as usize;
-    let lag_max = ((fps * 60.0) / min_bpm).round().min((flux.len() / 2) as f64) as usize;
-    if lag_max <= lag_min {
-        return 120.0;
-    }
-    let mean = flux.iter().sum::<f64>() / flux.len() as f64;
-    let centered: Vec<f64> = flux.iter().map(|v| (v - mean).max(0.0)).collect();
-    let max_n = centered.len().min(4096);
-    let mut best_lag = lag_min;
-    let mut best_score = -1.0_f64;
-    for lag in lag_min..=lag_max {
-        let mut acc = 0.0_f64;
-        let cnt = max_n.saturating_sub(lag);
-        for i in 0..cnt {
-            acc += centered[i] * centered[i + lag];
+    let mut planner = FftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(ONSET_FFT_SIZE);
+    let hann: Vec<f32> = (0..ONSET_FFT_SIZE)
+        .map(|i| {
+            0.5 * (1.0 - (std::f32::consts::TAU * i as f32 / (ONSET_FFT_SIZE as f32 - 1.0)).cos())
+        })
+        .collect();
+    let bin_hz = ANALYSIS_SR as f64 / ONSET_FFT_SIZE as f64;
+    let mut prev_log_mag = vec![0.0_f64; ONSET_FFT_SIZE / 2];
+    let mut full = Vec::with_capacity(n_frames);
+    let mut kick = Vec::with_capacity(n_frames);
+    let mut buf = vec![Complex::new(0.0_f32, 0.0_f32); ONSET_FFT_SIZE];
+
+    for frame_idx in 0..n_frames {
+        let start = frame_idx * HOP_ONSET;
+        for (i, slot) in buf.iter_mut().enumerate() {
+            slot.re = mono[start + i] * hann[i];
+            slot.im = 0.0;
         }
-        // Subtle prior peaking around 124 BPM to avoid unnecessary half/double jumps.
+        fft.process(&mut buf);
+        let mut f_kick = 0.0_f64;
+        let mut f_perc = 0.0_f64;
+        let mut f_high = 0.0_f64;
+        for k in 1..(ONSET_FFT_SIZE / 2) {
+            let mag = (buf[k].re * buf[k].re + buf[k].im * buf[k].im).sqrt() as f64;
+            let log_m = (1.0 + 10.0 * mag).ln();
+            let diff = (log_m - prev_log_mag[k]).max(0.0);
+            prev_log_mag[k] = log_m;
+            let hz = k as f64 * bin_hz;
+            if hz < 200.0 {
+                f_kick += diff;
+            } else if hz < 4000.0 {
+                f_perc += diff;
+            } else {
+                f_high += diff;
+            }
+        }
+        let weighted = 0.60 * f_kick + 0.35 * f_perc + 0.05 * f_high;
+        full.push(weighted);
+        kick.push(f_kick);
+    }
+    (full, kick)
+}
+
+/// Precision BPM estimation at 256 Hz using harmonic comb-filter autocorrelation over the most
+/// energetic 64 s window, unbiased 3-point parabolic sub-sample interpolation, and optional tag hint.
+fn estimate_bpm(onset: &[f64], fps: f64, bpm_hint: Option<f64>) -> f64 {
+    if onset.len() < 512 {
+        return bpm_hint.map(round2).unwrap_or(120.0);
+    }
+    let min_bpm = 68.0_f64;
+    let max_bpm = 185.0_f64;
+    let lag_min = ((fps * 60.0) / max_bpm).floor().max(2.0) as usize;
+    let lag_max = ((fps * 60.0) / min_bpm).ceil() as usize;
+
+    // Pick highest-energy window up to ~64 s so ambient intros do not dominate autocorrelation.
+    let win_len = onset.len().min((fps * 64.0) as usize);
+    let mut best_start = 0usize;
+    if onset.len() > win_len {
+        let mut cur_sum: f64 = onset[..win_len].iter().sum();
+        let mut max_sum = cur_sum;
+        let step = (fps as usize).max(1);
+        let mut s = step;
+        while s + win_len <= onset.len() {
+            let new_sum: f64 = onset[s..s + win_len].iter().sum();
+            if new_sum > max_sum {
+                max_sum = new_sum;
+                best_start = s;
+            }
+            cur_sum = new_sum;
+            let _ = cur_sum;
+            s += step;
+        }
+    }
+    let slice = &onset[best_start..best_start + win_len];
+    let max_needed_lag = (lag_max * 2).min(slice.len() / 2);
+    if max_needed_lag <= lag_min + 2 {
+        return bpm_hint.map(round2).unwrap_or(120.0);
+    }
+
+    // Half-wave rectify around local mean so transients stand out cleanly.
+    let mean = slice.iter().sum::<f64>() / slice.len() as f64;
+    let sig: Vec<f64> = slice.iter().map(|v| (v - mean * 0.5).max(0.0)).collect();
+    let max_lag_eval = (lag_max * 4).min(sig.len() - 16);
+    let mut ac = vec![0.0_f64; max_lag_eval + 1];
+    for lag in lag_min..=max_lag_eval {
+        let cnt = sig.len() - lag;
+        let mut acc = 0.0_f64;
+        for i in 0..cnt {
+            acc += sig[i] * sig[i + lag];
+        }
+        ac[lag] = acc / cnt.max(1) as f64;
+    }
+
+    let safe_lag_max = lag_max.min(max_lag_eval.saturating_sub(2));
+    if safe_lag_max <= lag_min + 1 {
+        return bpm_hint.map(round2).unwrap_or(120.0);
+    }
+
+    let comb = |lag: usize| -> f64 {
+        let r1 = ac[lag];
+        let r2 = ac.get(lag * 2).copied().unwrap_or(r1);
+        let r4 = ac.get(lag * 4).copied().unwrap_or(r2);
+        0.55 * r1 + 0.30 * r2 + 0.15 * r4
+    };
+
+    let mut comb_vals = vec![0.0_f64; safe_lag_max + 2];
+    for (lag, slot) in comb_vals.iter_mut().enumerate().take(safe_lag_max + 1).skip(lag_min) {
+        *slot = comb(lag);
+    }
+
+    let mut best_lag = lag_min;
+    let mut best_score = f64::NEG_INFINITY;
+    for (lag, &cval) in comb_vals.iter().enumerate().take(safe_lag_max + 1).skip(lag_min) {
         let cand_bpm = (fps * 60.0) / lag as f64;
-        let prior = 1.0 - 0.14 * ((cand_bpm - 124.0) / 55.0).powi(2).min(1.0);
-        let score = (acc / cnt.max(1) as f64) * prior;
+        let log_dist = (cand_bpm / 124.0).ln();
+        let mut prior = (-0.5 * (log_dist / 0.42).powi(2)).exp();
+        if let Some(hint) = bpm_hint {
+            for mult in [0.5_f64, 1.0, 2.0] {
+                let target = hint * mult;
+                if target > 0.0 && ((cand_bpm - target).abs() / target) < 0.03 {
+                    prior *= 1.15;
+                    break;
+                }
+            }
+        }
+        let score = cval * (0.86 + 0.14 * prior);
         if score > best_score {
             best_score = score;
             best_lag = lag;
         }
     }
-    let raw = (fps * 60.0) / best_lag as f64;
-    (raw * 10.0).round() / 10.0
+
+    // Unbiased 3-point parabolic sub-sample interpolation on the raw comb-filter curve.
+    let mut refined_lag = best_lag as f64;
+    if best_lag > lag_min && best_lag < safe_lag_max {
+        let y_l = comb_vals[best_lag - 1];
+        let y_c = comb_vals[best_lag];
+        let y_r = comb_vals[best_lag + 1];
+        let denom = y_l - 2.0 * y_c + y_r;
+        if denom.abs() > 1e-12 && denom < 0.0 {
+            let delta = (0.5 * (y_l - y_r) / denom).clamp(-0.5, 0.5);
+            refined_lag += delta;
+        }
+    }
+
+    round2(((fps * 60.0) / refined_lag.max(1.0)).clamp(min_bpm, max_bpm))
+}
+
+fn sample_linear(sig: &[f64], pos: f64) -> f64 {
+    if pos < 0.0 || sig.is_empty() {
+        return 0.0;
+    }
+    let idx = pos as usize;
+    if idx + 1 >= sig.len() {
+        return sig.last().copied().unwrap_or(0.0);
+    }
+    let frac = pos - idx as f64;
+    sig[idx] * (1.0 - frac) + sig[idx + 1] * frac
+}
+
+/// 64-step phase sweep for `first_beat_sec` + time-domain transient refinement (<2 ms)
+/// + 4-beat downbeat accent check.
+fn estimate_first_beat_and_downbeat(
+    mono: &[f32],
+    onset: &[f64],
+    kick_onset: &[f64],
+    fps: f64,
+    bpm: f64,
+) -> (f64, f64) {
+    if onset.len() < 64 || kick_onset.len() < 64 || bpm <= 20.0 {
+        return (0.0, 0.0);
+    }
+    let beat_frames = (fps * 60.0) / bpm;
+    let combined: Vec<f64> = onset
+        .iter()
+        .zip(kick_onset.iter())
+        .map(|(&o, &k)| 0.35 * o + 0.65 * k)
+        .collect();
+    let max_beats = 128usize;
+
+    let score_phase = |offset_frames: f64| -> f64 {
+        let mut acc = 0.0_f64;
+        let mut cnt = 0usize;
+        let mut b = 0usize;
+        while b < max_beats * 4 {
+            let pos = offset_frames + b as f64 * beat_frames;
+            if pos >= (combined.len() - 1) as f64 {
+                break;
+            }
+            acc += sample_linear(&combined, pos);
+            cnt += 1;
+            if cnt >= max_beats {
+                break;
+            }
+            b += 1;
+        }
+        acc / cnt.max(1) as f64
+    };
+
+    let mut best_off = 0.0_f64;
+    let mut best_sc = -1.0_f64;
+    for p in 0..64 {
+        let off = (p as f64 / 64.0) * beat_frames;
+        let sc = score_phase(off);
+        if sc > best_sc {
+            best_sc = sc;
+            best_off = off;
+        }
+    }
+
+    // Fine local refinement (±1.5 frames at 0.25-frame steps ≈ < 1 ms).
+    let coarse_off = best_off;
+    for k in -6..=6 {
+        let cand = (coarse_off + k as f64 * 0.25).rem_euclid(beat_frames);
+        let sc = score_phase(cand);
+        if sc > best_sc {
+            best_sc = sc;
+            best_off = cand;
+        }
+    }
+
+    // Time-domain energy-step refinement across beats so STFT window latency (~20-26 ms)
+    // is removed and the grid marker snaps directly to the kick/beat attack transient.
+    let beat_sec = 60.0 / bpm;
+    let sr = ANALYSIS_SR as f64;
+    let coarse_sec = best_off / fps;
+    let half_win = ((sr * 0.004) as usize).max(8); // 4 ms before vs 4 ms after
+    let mut best_refined_sec = coarse_sec;
+    let mut best_step = f64::NEG_INFINITY;
+    for ms_off in -12..=40 {
+        let shift_sec = ms_off as f64 * 0.001;
+        let mut step_sum = 0.0_f64;
+        let mut cnt = 0usize;
+        for b in 0..48 {
+            let t = coarse_sec + shift_sec + b as f64 * beat_sec;
+            if t < 0.005 {
+                continue;
+            }
+            let center = (t * sr).round() as usize;
+            if center < half_win || center + half_win >= mono.len() {
+                continue;
+            }
+            let mut e_before = 0.0_f64;
+            let mut e_after = 0.0_f64;
+            for &samp in &mono[(center - half_win)..center] {
+                let s = samp as f64;
+                e_before += s * s;
+            }
+            for &samp in &mono[center..(center + half_win)] {
+                let s = samp as f64;
+                e_after += s * s;
+            }
+            step_sum += (e_after - e_before).max(0.0);
+            cnt += 1;
+        }
+        if cnt > 0 {
+            let avg_step = step_sum / cnt as f64;
+            if avg_step > best_step {
+                best_step = avg_step;
+                best_refined_sec = (coarse_sec + shift_sec).rem_euclid(beat_sec);
+            }
+        }
+    }
+
+    // 4-beat downbeat accent check across the track (shift 0 wins near-ties).
+    let refined_off = best_refined_sec * fps;
+    let mut best_shift = 0usize;
+    let mut best_bar_sc = -1.0_f64;
+    for shift in 0..4 {
+        let mut acc = 0.0_f64;
+        let mut cnt = 0usize;
+        let mut bar = 0usize;
+        loop {
+            let pos = refined_off + (shift + bar * 4) as f64 * beat_frames;
+            if pos >= (combined.len() - 1) as f64 || cnt >= 64 {
+                break;
+            }
+            acc += sample_linear(&combined, pos);
+            cnt += 1;
+            bar += 1;
+        }
+        let sc = acc / cnt.max(1) as f64;
+        if shift == 0 || sc > best_bar_sc * 1.015 {
+            best_bar_sc = sc;
+            best_shift = shift;
+        }
+    }
+
+    let first_beat_sec = best_refined_sec.max(0.0);
+    let first_downbeat_sec = (first_beat_sec + best_shift as f64 * beat_sec).max(0.0);
+    ((first_beat_sec * 1000.0).round() / 1000.0, (first_downbeat_sec * 1000.0).round() / 1000.0)
 }
 
 fn estimate_camelot_and_sub(chroma: &[f64; 12], sub_pc: &[f64; 12]) -> (String, String) {
@@ -382,17 +650,28 @@ fn segment_phrases(energy_bins: &[f64], duration_sec: f64, fps: f64) -> Vec<Phra
     out
 }
 
-fn build_16_hot_cues(phrases: &[PhraseSegment], duration_sec: f64, bpm: f64) -> BTreeMap<String, f64> {
+fn build_16_hot_cues(
+    phrases: &[PhraseSegment],
+    duration_sec: f64,
+    bpm: f64,
+    first_downbeat_sec: f64,
+) -> BTreeMap<String, f64> {
     let mut cues = BTreeMap::new();
     let beat_sec = (60.0 / bpm.max(40.0)).clamp(0.2, 2.0);
-    let snap = |t: f64| ((t / beat_sec).round() * beat_sec).clamp(0.0, (duration_sec - 0.1).max(0.0));
+    let anchor = first_downbeat_sec.clamp(0.0, (duration_sec - 0.1).max(0.0));
+    let snap = |t: f64| {
+        let beats = ((t - anchor) / beat_sec).round();
+        (anchor + beats * beat_sec).clamp(0.0, (duration_sec - 0.1).max(0.0))
+    };
     let mut anchors: Vec<f64> = Vec::with_capacity(16);
     for p in phrases {
         anchors.push(snap(p.start_sec));
     }
-    // Guarantee full 16 evenly-distributed beat-snapped performance cue slots (A-P).
+    // Guarantee full 16 evenly-distributed downbeat-grid-snapped performance cue slots (A-P).
     for i in 0..16 {
-        let t = if i < anchors.len() {
+        let t = if i == 0 {
+            anchor
+        } else if i < anchors.len() {
             anchors[i]
         } else {
             snap((duration_sec * (i as f64)) / 16.0)
@@ -526,8 +805,12 @@ pub fn analyze_track(
     let (mip2_bins, mip2_raw) = downsample_mip_col_major(&mip0_raw, n_bins, 16);
     let rgb3_mip1 = compute_rgb3(&mip1_raw, mip1_bins);
 
-    let fps = ANALYSIS_SR as f64 / HOP_SAMPLES as f64; // exact 64.000 Hz
-    let bpm = estimate_bpm(&flux, fps);
+    let fps = ANALYSIS_SR as f64 / HOP_SAMPLES as f64; // exact 64.000 Hz waveform rate
+    let onset_fps = ANALYSIS_SR as f64 / HOP_ONSET as f64; // exact 256.000 Hz beatgrid rate
+    let (onset_full, onset_kick) = compute_onset_envelopes(&mono);
+    let bpm = estimate_bpm(&onset_full, onset_fps, meta.bpm_tag);
+    let (first_beat_sec, first_downbeat_sec) =
+        estimate_first_beat_and_downbeat(&mono, &onset_full, &onset_kick, onset_fps, bpm);
     let (camelot_key, sub_root_note) = estimate_camelot_and_sub(&chroma, &sub_pc);
 
     let centroid_hz = (centroid_num / centroid_den).clamp(50.0, 8000.0);
@@ -539,7 +822,7 @@ pub fn analyze_track(
     let energy_score = (((lufs_integrated + 24.0) / 18.0) * 0.6 + perc_ratio * 0.4).clamp(0.05, 0.99);
 
     let phrases = segment_phrases(&energy_bins, decoded.duration_sec, fps);
-    let hot_cues = build_16_hot_cues(&phrases, decoded.duration_sec, bpm);
+    let hot_cues = build_16_hot_cues(&phrases, decoded.duration_sec, bpm, first_downbeat_sec);
 
     // 32-dim normalized Sonic DNA timbral vector (16 band energies + descriptors + DCT-like shape).
     let mut timbral_vec = vec![0.0_f32; 32];
@@ -566,20 +849,20 @@ pub fn analyze_track(
         *v /= norm;
     }
 
-    // 4-bar curve summaries & beat-bar timeline.
+    // 4-bar curve summaries & downbeat-aligned beat-bar timeline.
     let bar_sec = (240.0 / bpm.max(40.0)).clamp(0.8, 8.0);
-    let n_bars = ((decoded.duration_sec / bar_sec).ceil() as usize).max(1);
+    let n_bars = (((decoded.duration_sec - first_downbeat_sec).max(0.0) / bar_sec).ceil() as usize).max(1);
     let mut bar_times = Vec::with_capacity(n_bars * 4);
     let mut bar_bpms = Vec::with_capacity(n_bars * 4);
     for i in 0..n_bars {
-        bar_times.extend_from_slice(&((i as f64 * bar_sec) as f32).to_le_bytes());
+        bar_times.extend_from_slice(&((first_downbeat_sec + i as f64 * bar_sec) as f32).to_le_bytes());
         bar_bpms.extend_from_slice(&(bpm as f32).to_le_bytes());
     }
     let n_bars4 = n_bars.div_ceil(4);
     let mut curves = Vec::with_capacity(n_bars4 * 4 * 4);
     let e_max = energy_bins.iter().copied().fold(1e-6_f64, f64::max);
     for b4 in 0..n_bars4 {
-        let t0 = b4 as f64 * 4.0 * bar_sec;
+        let t0 = first_downbeat_sec + b4 as f64 * 4.0 * bar_sec;
         let t1 = (t0 + 4.0 * bar_sec).min(decoded.duration_sec);
         let i0 = ((t0 * fps) as usize).min(energy_bins.len().saturating_sub(1));
         let i1 = ((t1 * fps) as usize).clamp(i0 + 1, energy_bins.len());
@@ -609,6 +892,8 @@ pub fn analyze_track(
         mtime_unix: meta.mtime_unix,
         duration_sec: round2(decoded.duration_sec),
         bpm,
+        first_beat_sec,
+        first_downbeat_sec,
         camelot_key,
         sub_root_note,
         energy_score: round2(energy_score),

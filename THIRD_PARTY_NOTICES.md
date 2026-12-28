@@ -253,6 +253,7 @@ DJ Brain Studio is dual-licensed under GNU AGPL-3.0 (subject to the User Output 
 | `shlex` | `1.3.0` | `MIT OR Apache-2.0` | https://github.com/comex/rust-shlex |
 | `shlex` | `2.0.1` | `MIT OR Apache-2.0` | https://github.com/comex/rust-shlex |
 | `signal-hook-registry` | `1.4.9` | `MIT OR Apache-2.0` | https://github.com/vorner/signal-hook |
+| `signalsmith-stretch-rust` | `0.1.0` | `MIT` | https://github.com/SludgePhD/signalsmith-stretch-rust |
 | `simd-adler32` | `0.3.10` | `MIT` | https://github.com/mcountryman/simd-adler32 |
 | `simdutf8` | `0.1.5` | `MIT OR Apache-2.0` | https://github.com/rusticstuff/simdutf8 |
 | `sirocco` | `0.4.3` | `MIT OR Apache-2.0` | https://github.com/srijs/sirocco |

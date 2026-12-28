@@ -699,6 +699,7 @@ dependencies = [
  "dj-brain-core",
  "dj-brain-dsp",
  "parking_lot",
+ "signalsmith-stretch-rust",
  "thiserror 2.0.27",
 ]
 
@@ -2077,6 +2078,12 @@ dependencies = [
  "errno",
  "libc",
 ]
+
+[[package]]
+name = "signalsmith-stretch-rust"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7cc3186d82e8b0750dea26c5945bc2c73c237ec255f2326fca8d2a168630d2a"
 
 [[package]]
 name = "simd-adler32"

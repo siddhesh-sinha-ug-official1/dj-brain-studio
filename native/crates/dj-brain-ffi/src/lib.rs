@@ -1,14 +1,16 @@
-//! C-ABI v1 FFI library (`dj_brain_engine.dll`) powering the Flutter 4-deck studio.
+//! C-ABI v2 FFI library (`dj_brain_engine.dll`) powering the Flutter 4-deck studio.
 //! Every extern "C" entrypoint is wrapped in `catch_unwind` with thread-local error reporting.
 
 use dj_brain_audio::{AudioEngine, DeckAudioMeta, MAX_DECKS};
 use dj_brain_core::{
-    MixProject, StudioConfig, compute_sonic_dna, count_tracks, generate_set,
+    MixProject, StudioConfig, atomic_write_bytes, compute_sonic_dna, count_tracks, generate_set,
     import_legacy_dj_brain_db, load_config, load_taste_ratings, load_tracks, load_waveform_blob,
     open_studio_db, save_config, save_taste_rating, score_palette_preferences, score_transition,
-    select_palette_candidates, validate_safe_file_path,
+    select_palette_candidates, update_track_grid, validate_mix_project, validate_safe_file_path,
 };
-use dj_brain_dsp::{audition_merge, render_mix_project, scan_library_folder};
+use dj_brain_dsp::{
+    audition_merge, audition_merge_with_preview, render_mix_project, scan_library_folder,
+};
 use dj_brain_export::{
     export_csv, export_hiby_m3u, export_m3u8, export_rekordbox_xml, export_synergy_xlsx,
 };
@@ -20,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
-pub const DJBRAIN_ABI_VERSION: u32 = 1;
+pub const DJBRAIN_ABI_VERSION: u32 = 2;
 
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
@@ -38,7 +40,6 @@ fn copy_utf8_buf(dst: &mut [u8], s: &str) {
     let bytes = s.as_bytes();
     let max_len = dst.len() - 1;
     let mut n = bytes.len().min(max_len);
-    // Avoid splitting a multi-byte UTF-8 sequence.
     while n > 0 && !s.is_char_boundary(n) {
         n -= 1;
     }
@@ -49,22 +50,39 @@ fn copy_utf8_buf(dst: &mut [u8], s: &str) {
 #[derive(Clone, Copy)]
 pub struct DjBrainDeckSnapshotC {
     pub loaded: u8,
+    pub loading: u8,
     pub playing: u8,
     pub key_lock: u8,
     pub muted: u8,
     pub solo: u8,
-    pub pad0: u8,
-    pub pad1: u16,
+    pub sync_enabled: u8,
+    pub quantize: u8,
+    pub eq_kill_bits: u8,
+    pub cf_assign: u8,
+    pub loop_enabled: u8,
+    pub bar_beat: u8,
     pub playhead_sec: f32,
     pub duration_sec: f32,
     pub bpm: f32,
+    pub first_beat_sec: f32,
+    pub first_downbeat_sec: f32,
     pub rate: f32,
+    pub key_shift_semitones: f32,
     pub gain_db: f32,
     pub eq_low_db: f32,
     pub eq_mid_db: f32,
     pub eq_high_db: f32,
-    pub hpf_hz: f32,
-    pub lpf_hz: f32,
+    pub filter_val: f32,
+    pub fx_send: f32,
+    pub loop_start_sec: f32,
+    pub loop_end_sec: f32,
+    pub loop_beats: f32,
+    pub beat_phase: f32,
+    pub phase_offset_beats: f32,
+    pub stem_voc: f32,
+    pub stem_mel: f32,
+    pub stem_bas: f32,
+    pub stem_drm: f32,
     pub peak_l: f32,
     pub peak_r: f32,
     pub rms_l: f32,
@@ -80,22 +98,39 @@ impl Default for DjBrainDeckSnapshotC {
     fn default() -> Self {
         Self {
             loaded: 0,
+            loading: 0,
             playing: 0,
             key_lock: 1,
             muted: 0,
             solo: 0,
-            pad0: 0,
-            pad1: 0,
+            sync_enabled: 0,
+            quantize: 1,
+            eq_kill_bits: 0,
+            cf_assign: 0,
+            loop_enabled: 0,
+            bar_beat: 1,
             playhead_sec: 0.0,
             duration_sec: 0.0,
             bpm: 0.0,
+            first_beat_sec: 0.0,
+            first_downbeat_sec: 0.0,
             rate: 1.0,
+            key_shift_semitones: 0.0,
             gain_db: 0.0,
             eq_low_db: 0.0,
             eq_mid_db: 0.0,
             eq_high_db: 0.0,
-            hpf_hz: 20.0,
-            lpf_hz: 20_000.0,
+            filter_val: 0.0,
+            fx_send: 0.0,
+            loop_start_sec: 0.0,
+            loop_end_sec: 0.0,
+            loop_beats: 16.0,
+            beat_phase: 0.0,
+            phase_offset_beats: 0.0,
+            stem_voc: 1.0,
+            stem_mel: 1.0,
+            stem_bas: 1.0,
+            stem_drm: 1.0,
             peak_l: 0.0,
             peak_r: 0.0,
             rms_l: 0.0,
@@ -117,16 +152,30 @@ pub struct DjBrainEngineSnapshotC {
     pub audio_headless: u8,
     pub scan_running: u8,
     pub render_running: u8,
+    pub timeline_loaded: u8,
+    pub timeline_playing: u8,
+    pub audition_playing: u8,
+    pub cf_mode: u8,
+    pub master_deck: i8,
+    pub fx_mode: u8,
+    pub pad0: u8,
+    pub pad1: u8,
     pub master_bpm: f32,
     pub master_gain_db: f32,
     pub master_peak_l: f32,
     pub master_peak_r: f32,
+    pub crossfader: f32,
+    pub fx_beats: f32,
+    pub fx_wet: f32,
+    pub timeline_pos_sec: f32,
+    pub timeline_duration_sec: f32,
     pub track_count: u32,
     pub scan_done: u32,
     pub scan_total: u32,
     pub scan_errors: u32,
     pub render_progress_pct: f32,
     pub db_revision: u32,
+    pub audio_sample_rate: u32,
     pub db_path_utf8: [u8; 260],
     pub library_root_utf8: [u8; 260],
     pub scan_current_utf8: [u8; 128],
@@ -142,16 +191,30 @@ impl Default for DjBrainEngineSnapshotC {
             audio_headless: 0,
             scan_running: 0,
             render_running: 0,
+            timeline_loaded: 0,
+            timeline_playing: 0,
+            audition_playing: 0,
+            cf_mode: 0,
+            master_deck: -1,
+            fx_mode: 0,
+            pad0: 0,
+            pad1: 0,
             master_bpm: 124.0,
             master_gain_db: 0.0,
             master_peak_l: 0.0,
             master_peak_r: 0.0,
+            crossfader: 0.0,
+            fx_beats: 1.0,
+            fx_wet: 0.35,
+            timeline_pos_sec: 0.0,
+            timeline_duration_sec: 0.0,
             track_count: 0,
             scan_done: 0,
             scan_total: 0,
             scan_errors: 0,
             render_progress_pct: 0.0,
             db_revision: 0,
+            audio_sample_rate: 44100,
             db_path_utf8: [0; 260],
             library_root_utf8: [0; 260],
             scan_current_utf8: [0; 128],
@@ -239,28 +302,62 @@ impl DjBrainEngine {
         let audio = self.audio.lock();
         s.audio_ready = u8::from(audio.is_ready());
         s.audio_headless = u8::from(audio.is_headless());
+        s.audio_sample_rate = audio.sample_rate();
+        s.master_deck = audio.master_deck();
         s.master_bpm = audio.master_bpm();
         s.master_gain_db = audio.master_gain_db();
         let (mpl, mpr) = audio.master_peaks();
         s.master_peak_l = mpl;
         s.master_peak_r = mpr;
+        s.crossfader = audio.crossfader();
+        s.cf_mode = audio.cf_mode();
+        let (fx_mode, fx_beats, fx_wet) = audio.fx_state();
+        s.fx_mode = fx_mode;
+        s.fx_beats = fx_beats;
+        s.fx_wet = fx_wet;
+        let tv = audio.timeline_view();
+        s.timeline_loaded = u8::from(tv.loaded);
+        s.timeline_playing = u8::from(tv.playing);
+        s.audition_playing = u8::from(tv.audition_playing);
+        s.timeline_pos_sec = tv.pos_sec;
+        s.timeline_duration_sec = tv.duration_sec;
+
         for (i, dst) in s.decks.iter_mut().enumerate().take(MAX_DECKS) {
             let dv = audio.deck_view(i);
             dst.loaded = u8::from(dv.loaded);
+            dst.loading = u8::from(dv.loading);
             dst.playing = u8::from(dv.playing);
             dst.key_lock = u8::from(dv.key_lock);
             dst.muted = u8::from(dv.muted);
             dst.solo = u8::from(dv.solo);
+            dst.sync_enabled = u8::from(dv.sync_enabled);
+            dst.quantize = u8::from(dv.quantize);
+            dst.eq_kill_bits = dv.eq_kill_bits;
+            dst.cf_assign = dv.cf_assign;
+            dst.loop_enabled = u8::from(dv.loop_enabled);
+            dst.bar_beat = dv.bar_beat;
             dst.playhead_sec = dv.playhead_sec;
             dst.duration_sec = dv.duration_sec;
             dst.bpm = dv.bpm;
+            dst.first_beat_sec = dv.first_beat_sec;
+            dst.first_downbeat_sec = dv.first_downbeat_sec;
             dst.rate = dv.rate;
+            dst.key_shift_semitones = dv.key_shift_semitones;
             dst.gain_db = dv.gain_db;
             dst.eq_low_db = dv.eq_low_db;
             dst.eq_mid_db = dv.eq_mid_db;
             dst.eq_high_db = dv.eq_high_db;
-            dst.hpf_hz = dv.hpf_hz;
-            dst.lpf_hz = dv.lpf_hz;
+            dst.filter_val = dv.filter_val;
+            dst.fx_send = dv.fx_send;
+            dst.loop_start_sec = dv.loop_start_sec;
+            dst.loop_end_sec = dv.loop_end_sec;
+            dst.loop_beats = dv.loop_beats;
+            dst.beat_phase = dv.beat_phase;
+            dst.phase_offset_beats = dv.phase_offset_beats;
+            dst.stem_voc = dv.stems[0];
+            dst.stem_mel = dv.stems[1];
+            dst.stem_bas = dv.stems[2];
+            dst.stem_drm = dv.stems[3];
             dst.peak_l = dv.peak_l;
             dst.peak_r = dv.peak_r;
             dst.rms_l = dv.rms_l;
@@ -393,6 +490,10 @@ impl DjBrainEngine {
                 if folder.trim().is_empty() {
                     return Err("No library folder specified".to_string());
                 }
+                let force_reanalyze = req
+                    .get("force_reanalyze")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let safe_folder = validate_safe_file_path(&folder).map_err(|e| e.to_string())?;
                 let db_path = match req.get("db_path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
                     Some(raw) => validate_safe_file_path(raw).map_err(|e| e.to_string())?,
@@ -413,7 +514,11 @@ impl DjBrainEngine {
                 self.jobs.scan_done.store(0, Ordering::Relaxed);
                 self.jobs.scan_total.store(0, Ordering::Relaxed);
                 self.jobs.scan_errors.store(0, Ordering::Relaxed);
-                *self.jobs.status_msg.lock() = format!("Scanning {folder}...");
+                *self.jobs.status_msg.lock() = if force_reanalyze {
+                    format!("Re-analyzing precision beatgrids in {folder}...")
+                } else {
+                    format!("Scanning {folder}...")
+                };
 
                 let jobs = Arc::clone(&self.jobs);
                 std::thread::Builder::new()
@@ -423,6 +528,7 @@ impl DjBrainEngine {
                             &PathBuf::from(&folder),
                             &db_path,
                             target_lufs,
+                            force_reanalyze,
                             Some(cancel),
                             |done, total, errs, cur| {
                                 jobs.scan_done.store(done, Ordering::Relaxed);
@@ -434,7 +540,7 @@ impl DjBrainEngine {
                         match res {
                             Ok(rep) => {
                                 *jobs.status_msg.lock() = format!(
-                                    "Scan complete: {} tracks ({} new, {} cached, {} errors)",
+                                    "Scan complete: {} tracks ({} analyzed, {} cached, {} errors)",
                                     rep.total_found, rep.processed, rep.skipped_cached, rep.errors
                                 );
                             }
@@ -467,8 +573,7 @@ impl DjBrainEngine {
                 let safe_src = validate_safe_file_path(src).map_err(|e| e.to_string())?;
                 let db_p = self.db_path();
                 let conn = open_studio_db(&db_p).map_err(|e| e.to_string())?;
-                let n = import_legacy_dj_brain_db(&safe_src, &conn)
-                    .map_err(|e| e.to_string())?;
+                let n = import_legacy_dj_brain_db(&safe_src, &conn).map_err(|e| e.to_string())?;
                 if let Ok(total) = count_tracks(&conn) {
                     self.jobs.track_count.store(total as u32, Ordering::Relaxed);
                 }
@@ -507,10 +612,7 @@ impl DjBrainEngine {
                     .filter(|t| t.track_id != tid)
                     .map(|dst| {
                         let s = score_transition(src, dst);
-                        json!({
-                            "track": dst,
-                            "score": s,
-                        })
+                        json!({ "track": dst, "score": s })
                     })
                     .collect();
                 matches.sort_by(|a, b| {
@@ -576,11 +678,18 @@ impl DjBrainEngine {
                     sub_root_note: tr.sub_root_note.clone(),
                     duration_sec: tr.duration_sec as f32,
                     bpm: tr.bpm as f32,
+                    first_beat_sec: tr.first_beat_sec,
+                    first_downbeat_sec: tr.first_downbeat_sec,
                 };
                 self.audio
                     .lock()
-                    .load_deck(deck, &PathBuf::from(&tr.abs_path), meta)?;
-                self.set_status(format!("Loaded \"{}\" on Deck {}", tr.title, deck + 1));
+                    .load_deck_async(deck, PathBuf::from(&tr.abs_path), meta)?;
+                self.set_status(format!("Loading \"{}\" on Deck {}...", tr.title, deck + 1));
+                Ok(json!({ "ok": true, "loading": true }))
+            }
+            "unload_deck" => {
+                let deck = req.get("deck").and_then(Value::as_u64).unwrap_or(0) as usize;
+                self.audio.lock().unload_deck(deck);
                 Ok(json!({ "ok": true }))
             }
             "deck_play" => {
@@ -595,6 +704,12 @@ impl DjBrainEngine {
                 self.audio.lock().seek(deck, sec);
                 Ok(json!({ "ok": true }))
             }
+            "deck_cue_jump" => {
+                let deck = req.get("deck").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let sec = req.get("sec").and_then(Value::as_f64).unwrap_or(0.0);
+                self.audio.lock().cue_jump(deck, sec);
+                Ok(json!({ "ok": true }))
+            }
             "deck_param" => {
                 let deck = req.get("deck").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let param = req
@@ -603,6 +718,74 @@ impl DjBrainEngine {
                     .ok_or_else(|| "Missing param".to_string())?;
                 let val = req.get("value").and_then(Value::as_f64).unwrap_or(0.0) as f32;
                 self.audio.lock().set_param(deck, param, val);
+                Ok(json!({ "ok": true }))
+            }
+            "set_master_deck" => {
+                let deck = req.get("deck").and_then(Value::as_i64).unwrap_or(-1) as i8;
+                self.audio.lock().set_master_deck(deck);
+                Ok(json!({ "ok": true }))
+            }
+            "deck_sync" => {
+                let deck = req.get("deck").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let enabled = req.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                self.audio.lock().sync_deck(deck, enabled);
+                Ok(json!({ "ok": true }))
+            }
+            "deck_key_sync" => {
+                let deck = req.get("deck").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let shift = self.audio.lock().key_sync_deck(deck);
+                Ok(json!({ "ok": true, "shift_semitones": shift }))
+            }
+            "deck_loop" => {
+                let deck = req.get("deck").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let action = req.get("action").and_then(Value::as_str).unwrap_or("set");
+                let beats = req.get("beats").and_then(Value::as_f64).unwrap_or(16.0) as f32;
+                let audio = self.audio.lock();
+                match action {
+                    "set" => audio.set_loop(deck, beats),
+                    "halve" => audio.scale_loop(deck, 0.5),
+                    "double" => audio.scale_loop(deck, 2.0),
+                    "exit" => audio.exit_loop(deck),
+                    other => return Err(format!("Unknown loop action: {other}")),
+                }
+                Ok(json!({ "ok": true }))
+            }
+            "deck_beat_jump" => {
+                let deck = req.get("deck").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let beats = req.get("beats").and_then(Value::as_f64).unwrap_or(4.0) as f32;
+                self.audio.lock().beat_jump(deck, beats);
+                Ok(json!({ "ok": true }))
+            }
+            "deck_nudge" => {
+                let deck = req.get("deck").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let delta = req.get("delta_rate").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                self.audio.lock().set_nudge(deck, delta);
+                Ok(json!({ "ok": true }))
+            }
+            "deck_grid_edit" => {
+                let deck = req.get("deck").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let bpm = req.get("bpm").and_then(Value::as_f64).unwrap_or(120.0).clamp(40.0, 240.0);
+                let fb = req.get("first_beat_sec").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+                let fd = req.get("first_downbeat_sec").and_then(Value::as_f64).unwrap_or(fb).max(0.0);
+                self.audio.lock().edit_grid(deck, bpm as f32, fb, fd);
+                if let Some(tid) = req.get("track_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    let conn = open_studio_db(&self.db_path()).map_err(|e| e.to_string())?;
+                    let _ = update_track_grid(&conn, tid, bpm, fb, fd);
+                    self.jobs.db_revision.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(json!({ "ok": true, "bpm": bpm, "first_beat_sec": fb, "first_downbeat_sec": fd }))
+            }
+            "mixer_crossfader" => {
+                let pos = req.get("pos").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let mode = req.get("mode").and_then(Value::as_u64).map(|m| m.min(3) as u8);
+                self.audio.lock().set_crossfader(pos, mode);
+                Ok(json!({ "ok": true }))
+            }
+            "mixer_fx" => {
+                let mode = req.get("mode").and_then(Value::as_u64).unwrap_or(0).min(3) as u8;
+                let beats = req.get("beats").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                let wet = req.get("wet").and_then(Value::as_f64).unwrap_or(0.35) as f32;
+                self.audio.lock().set_fx(mode, beats, wet);
                 Ok(json!({ "ok": true }))
             }
             "master_bpm" => {
@@ -619,15 +802,49 @@ impl DjBrainEngine {
                 self.audio.lock().stop_all();
                 Ok(json!({ "ok": true }))
             }
+            "timeline_load" | "timeline_update_project" => {
+                let proj_val = req.get("project").ok_or_else(|| "Missing project".to_string())?;
+                let project: MixProject =
+                    serde_json::from_value(proj_val.clone()).map_err(|e| e.to_string())?;
+                let lib_root = PathBuf::from(self.config.lock().library_root.clone());
+                self.audio.lock().load_timeline_async(project, lib_root)?;
+                self.set_status("Loading arrangement timeline into audio engine...");
+                Ok(json!({ "ok": true, "loading": true }))
+            }
+            "timeline_play" => {
+                let playing = req.get("playing").and_then(Value::as_bool).unwrap_or(true);
+                self.audio.lock().timeline_set_playing(playing);
+                Ok(json!({ "ok": true }))
+            }
+            "timeline_seek" => {
+                let sec = req.get("sec").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                self.audio.lock().timeline_seek(sec);
+                Ok(json!({ "ok": true }))
+            }
+            "save_project_file" => {
+                let raw_path = req.get("path").and_then(Value::as_str).ok_or("Missing path")?;
+                let safe = validate_safe_file_path(raw_path).map_err(|e| e.to_string())?;
+                let proj_val = req.get("project").ok_or("Missing project")?;
+                let project: MixProject =
+                    serde_json::from_value(proj_val.clone()).map_err(|e| e.to_string())?;
+                validate_mix_project(&project)?;
+                let data = serde_json::to_vec_pretty(&project).map_err(|e| e.to_string())?;
+                atomic_write_bytes(&safe, &data).map_err(|e| e.to_string())?;
+                self.set_status(format!("Saved project -> {}", safe.display()));
+                Ok(json!({ "ok": true, "path": safe.to_string_lossy() }))
+            }
+            "open_project_file" => {
+                let raw_path = req.get("path").and_then(Value::as_str).ok_or("Missing path")?;
+                let safe = validate_safe_file_path(raw_path).map_err(|e| e.to_string())?;
+                let text = std::fs::read_to_string(&safe).map_err(|e| e.to_string())?;
+                let project: MixProject = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                validate_mix_project(&project)?;
+                self.set_status(format!("Opened project \"{}\"", project.title));
+                Ok(json!({ "ok": true, "project": project }))
+            }
             "audition_tracks" => {
-                let track_a = req
-                    .get("track_a")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Missing track_a".to_string())?;
-                let track_b = req
-                    .get("track_b")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Missing track_b".to_string())?;
+                let track_a = req.get("track_a").and_then(Value::as_str).ok_or("Missing track_a")?;
+                let track_b = req.get("track_b").and_then(Value::as_str).ok_or("Missing track_b")?;
                 let start_a = req.get("start_a").and_then(Value::as_f64).unwrap_or(0.0);
                 let start_b = req.get("start_b").and_then(Value::as_f64).unwrap_or(0.0);
                 let bars = req.get("bars").and_then(Value::as_u64).unwrap_or(8) as u32;
@@ -647,15 +864,39 @@ impl DjBrainEngine {
                 .map_err(|e| e.to_string())?;
                 Ok(json!({ "ok": true, "audition": res }))
             }
+            "play_audition_preview" => {
+                let track_a = req.get("track_a").and_then(Value::as_str).ok_or("Missing track_a")?;
+                let track_b = req.get("track_b").and_then(Value::as_str).ok_or("Missing track_b")?;
+                let start_a = req.get("start_a").and_then(Value::as_f64).unwrap_or(0.0);
+                let start_b = req.get("start_b").and_then(Value::as_f64).unwrap_or(0.0);
+                let bars = req.get("bars").and_then(Value::as_u64).unwrap_or(8) as u32;
+                let conn = open_studio_db(&self.db_path()).map_err(|e| e.to_string())?;
+                let tracks = load_tracks(&conn, None, None, 100_000).map_err(|e| e.to_string())?;
+                let ta = tracks.iter().find(|t| t.track_id == track_a).ok_or("track_a not found")?;
+                let tb = tracks.iter().find(|t| t.track_id == track_b).ok_or("track_b not found")?;
+                let out_sr = self.audio.lock().sample_rate();
+                let (res, pcm) = audition_merge_with_preview(
+                    &PathBuf::from(&ta.abs_path),
+                    &PathBuf::from(&tb.abs_path),
+                    start_a,
+                    start_b,
+                    ta.bpm,
+                    tb.bpm,
+                    bars,
+                    out_sr,
+                )
+                .map_err(|e| e.to_string())?;
+                self.audio.lock().play_audition_pcm(pcm);
+                self.set_status(format!("Auditioning double-drop: {}", res.verdict));
+                Ok(json!({ "ok": true, "audition": res }))
+            }
+            "stop_audition_preview" => {
+                self.audio.lock().stop_audition();
+                Ok(json!({ "ok": true }))
+            }
             "export_library" => {
-                let fmt = req
-                    .get("format")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Missing format".to_string())?;
-                let out_raw = req
-                    .get("out_path")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Missing out_path".to_string())?;
+                let fmt = req.get("format").and_then(Value::as_str).ok_or("Missing format")?;
+                let out_raw = req.get("out_path").and_then(Value::as_str).ok_or("Missing out_path")?;
                 let out_path = validate_safe_file_path(out_raw).map_err(|e| e.to_string())?;
                 let perf_16 = req
                     .get("performance_16cue")
@@ -684,14 +925,9 @@ impl DjBrainEngine {
                 if self.jobs.render_running.load(Ordering::Relaxed) {
                     return Err("Render already in progress".to_string());
                 }
-                let out_raw = req
-                    .get("out_path")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "Missing out_path".to_string())?;
+                let out_raw = req.get("out_path").and_then(Value::as_str).ok_or("Missing out_path")?;
                 let out_path = validate_safe_file_path(out_raw).map_err(|e| e.to_string())?;
-                let proj_val = req
-                    .get("project")
-                    .ok_or_else(|| "Missing project".to_string())?;
+                let proj_val = req.get("project").ok_or("Missing project")?;
                 let project: MixProject =
                     serde_json::from_value(proj_val.clone()).map_err(|e| e.to_string())?;
                 let lib_root = PathBuf::from(self.config.lock().library_root.clone());
@@ -802,8 +1038,6 @@ pub unsafe extern "C" fn djbrain_engine_destroy(handle: *mut c_void) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn djbrain_emergency_shutdown() -> i32 {
     let res = std::panic::catch_unwind(|| {
-        // Hold the active_slot guard across the entire access window and use try_lock()
-        // exclusively so Win32 SEH crash handlers never deadlock or race with destroy().
         if let Some(slot_guard) = active_slot().try_lock()
             && let Some(addr) = *slot_guard
             && addr != 0
@@ -883,7 +1117,7 @@ pub unsafe extern "C" fn djbrain_invoke_json(
         let bytes = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
         unsafe { *out_resp_len = bytes.len() as u32 };
         if resp_buf.is_null() || (resp_cap as usize) < bytes.len() {
-            return -2; // Caller should reallocate with *out_resp_len
+            return -2;
         }
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), resp_buf, bytes.len()) };
         0
@@ -921,7 +1155,7 @@ pub unsafe extern "C" fn djbrain_get_waveform_mip(
                 *out_bins = 0;
                 *out_len = 0;
             }
-            return 1; // Not found
+            return 1;
         };
         unsafe {
             *out_bins = bins as u32;
@@ -941,8 +1175,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ffi_abi_and_roundtrip_smoke() {
-        assert_eq!(djbrain_abi_version(), 1);
+    fn ffi_abi_v2_and_roundtrip_smoke() {
+        assert_eq!(djbrain_abi_version(), 2);
+        assert_eq!(std::mem::size_of::<DjBrainDeckSnapshotC>(), 356);
+        assert_eq!(std::mem::size_of::<DjBrainEngineSnapshotC>(), 2312);
         assert_eq!(djbrain_snapshot_size() as usize, std::mem::size_of::<DjBrainEngineSnapshotC>());
         assert_eq!(djbrain_deck_size() as usize, std::mem::size_of::<DjBrainDeckSnapshotC>());
         let h = djbrain_engine_create();
@@ -950,7 +1186,7 @@ mod tests {
         let mut snap = DjBrainEngineSnapshotC::default();
         let rc = unsafe { djbrain_poll_snapshot(h, &mut snap, djbrain_snapshot_size()) };
         assert_eq!(rc, 0);
-        assert_eq!(snap.abi_version, 1);
+        assert_eq!(snap.abi_version, 2);
         assert_eq!(unsafe { djbrain_engine_destroy(h) }, 0);
     }
 }

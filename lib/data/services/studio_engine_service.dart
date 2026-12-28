@@ -119,20 +119,39 @@ class StudioEngineService {
       final d = s.decks[i];
       return DeckSnapshotView(
         loaded: d.loaded != 0,
+        loading: d.loading != 0,
         playing: d.playing != 0,
         keyLock: d.keyLock != 0,
         muted: d.muted != 0,
         solo: d.solo != 0,
+        syncEnabled: d.syncEnabled != 0,
+        quantize: d.quantize != 0,
+        eqKillBits: d.eqKillBits,
+        cfAssign: d.cfAssign,
+        loopEnabled: d.loopEnabled != 0,
+        barBeat: d.barBeat == 0 ? 1 : d.barBeat,
         playheadSec: d.playheadSec,
         durationSec: d.durationSec,
         bpm: d.bpm,
+        firstBeatSec: d.firstBeatSec,
+        firstDownbeatSec: d.firstDownbeatSec,
         rate: d.rate,
+        keyShiftSemitones: d.keyShiftSemitones,
         gainDb: d.gainDb,
         eqLowDb: d.eqLowDb,
         eqMidDb: d.eqMidDb,
         eqHighDb: d.eqHighDb,
-        hpfHz: d.hpfHz,
-        lpfHz: d.lpfHz,
+        filterVal: d.filterVal,
+        fxSend: d.fxSend,
+        loopStartSec: d.loopStartSec,
+        loopEndSec: d.loopEndSec,
+        loopBeats: d.loopBeats,
+        beatPhase: d.beatPhase,
+        phaseOffsetBeats: d.phaseOffsetBeats,
+        stemVoc: d.stemVoc,
+        stemMel: d.stemMel,
+        stemBas: d.stemBas,
+        stemDrm: d.stemDrm,
         peakL: d.peakL,
         peakR: d.peakR,
         trackId: _decodeUtf8Array(d.trackIdUtf8, 64),
@@ -148,16 +167,28 @@ class StudioEngineService {
       audioHeadless: s.audioHeadless != 0,
       scanRunning: s.scanRunning != 0,
       renderRunning: s.renderRunning != 0,
+      timelineLoaded: s.timelineLoaded != 0,
+      timelinePlaying: s.timelinePlaying != 0,
+      auditionPlaying: s.auditionPlaying != 0,
+      cfMode: s.cfMode,
+      masterDeck: s.masterDeck,
+      fxMode: s.fxMode,
       masterBpm: s.masterBpm,
       masterGainDb: s.masterGainDb,
       masterPeakL: s.masterPeakL,
       masterPeakR: s.masterPeakR,
+      crossfader: s.crossfader,
+      fxBeats: s.fxBeats,
+      fxWet: s.fxWet,
+      timelinePosSec: s.timelinePosSec,
+      timelineDurationSec: s.timelineDurationSec,
       trackCount: s.trackCount,
       scanDone: s.scanDone,
       scanTotal: s.scanTotal,
       scanErrors: s.scanErrors,
       renderProgressPct: s.renderProgressPct,
       dbRevision: s.dbRevision,
+      audioSampleRate: s.audioSampleRate,
       dbPath: _decodeUtf8Array(s.dbPathUtf8, 260),
       libraryRoot: _decodeUtf8Array(s.libraryRootUtf8, 260),
       scanCurrent: _decodeUtf8Array(s.scanCurrentUtf8, 128),
@@ -199,23 +230,41 @@ class StudioEngineService {
     }
   }
 
-  WaveformData? fetchWaveformMip1(String trackId) {
+  WaveformData? fetchWaveformMip(String trackId, {int mipLevel = 1}) {
     if (!isConnected || trackId.isEmpty) return null;
     final idBytes = utf8.encode(trackId);
     final idPtr = calloc<ffi.Uint8>(idBytes.length);
     idPtr.asTypedList(idBytes.length).setAll(0, idBytes);
     final binsPtr = calloc<ffi.Uint32>();
     final lenPtr = calloc<ffi.Uint32>();
-    var cap = 65536;
+    var cap = mipLevel == 0 ? 262144 : 65536;
     var bufPtr = calloc<ffi.Uint8>(cap);
     try {
-      var rc = _bindings!.getWaveformMip(_handle!, idPtr, idBytes.length, 1, bufPtr, cap, binsPtr, lenPtr);
+      var rc = _bindings!.getWaveformMip(
+        _handle!,
+        idPtr,
+        idBytes.length,
+        mipLevel,
+        bufPtr,
+        cap,
+        binsPtr,
+        lenPtr,
+      );
       if (rc == -2) {
         final needed = lenPtr.value + 64;
         calloc.free(bufPtr);
         cap = needed;
         bufPtr = calloc<ffi.Uint8>(cap);
-        rc = _bindings!.getWaveformMip(_handle!, idPtr, idBytes.length, 1, bufPtr, cap, binsPtr, lenPtr);
+        rc = _bindings!.getWaveformMip(
+          _handle!,
+          idPtr,
+          idBytes.length,
+          mipLevel,
+          bufPtr,
+          cap,
+          binsPtr,
+          lenPtr,
+        );
       }
       if (rc != 0 || binsPtr.value == 0 || lenPtr.value == 0) return null;
       final compressed = Uint8List.fromList(bufPtr.asTypedList(lenPtr.value));
@@ -230,6 +279,9 @@ class StudioEngineService {
       calloc.free(bufPtr);
     }
   }
+
+  WaveformData? fetchWaveformMip1(String trackId) => fetchWaveformMip(trackId, mipLevel: 1);
+  WaveformData? fetchWaveformMip0(String trackId) => fetchWaveformMip(trackId, mipLevel: 0);
 
   List<TrackRecord> listTracks({String query = '', String djBin = '', int limit = 500}) {
     final res = invoke({'cmd': 'list_tracks', 'query': query, 'dj_bin': djBin, 'limit': limit});

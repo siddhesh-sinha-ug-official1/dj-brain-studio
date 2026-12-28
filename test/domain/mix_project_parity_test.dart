@@ -18,5 +18,10 @@ void main() {
     expect(segs[1].sourceInSec, closeTo(8.0, 1e-3));
     expect(segs[1].xfadeInMs, closeTo(20.0, 1e-6));
     expect(segs.where((s) => s.clipId == 'clip-2').length, 1);
+
+    const pt = AutoPoint(clipTSec: 2.0, param: 'gain_db', value: -3.5, tension: 0.45);
+    final ptRoundTrip = AutoPoint.fromJson(pt.toJson());
+    expect(ptRoundTrip.tension, closeTo(0.45, 1e-9));
+    expect(ptRoundTrip.value, closeTo(-3.5, 1e-9));
   });
 }

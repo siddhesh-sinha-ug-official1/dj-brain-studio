@@ -10,9 +10,10 @@ pub use craft::{
     score_overlay, score_palette_preferences, score_transition, select_palette_candidates,
 };
 pub use db::{
-    DbError, TrackUpsertBundle, count_tracks, existing_file_fingerprint,
+    DbError, SCHEMA_VERSION, TrackUpsertBundle, count_tracks, existing_file_fingerprint,
     import_legacy_dj_brain_db, load_taste_ratings, load_tracks, load_waveform_blob,
-    open_studio_db, refresh_duplicate_groups, save_taste_rating, upsert_track_bundle,
+    open_studio_db, refresh_duplicate_groups, save_taste_rating, update_track_grid,
+    upsert_track_bundle,
 };
 pub use models::{
     AutoPoint, CUE_SLOTS, Clip, CueJump, FlattenedSegment, MasterConfig, MixProject,

@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'data/services/studio_engine_service.dart';
+import 'domain/models/mix_project.dart';
 import 'domain/models/track_models.dart';
 import 'ui/theme/studio_theme.dart';
 import 'ui/views/architect_view.dart';
+import 'ui/views/arrangement_timeline_view.dart';
 import 'ui/views/decks_timeline_view.dart';
 import 'ui/views/export_mcp_view.dart';
 import 'ui/views/library_view.dart';
@@ -18,7 +20,11 @@ void main() {
 }
 
 class DjBrainStudioApp extends StatelessWidget {
-  const DjBrainStudioApp({super.key, this.engineOverride, this.pollInterval = const Duration(milliseconds: 50)});
+  const DjBrainStudioApp({
+    super.key,
+    this.engineOverride,
+    this.pollInterval = const Duration(milliseconds: 50),
+  });
 
   final StudioEngineService? engineOverride;
   final Duration? pollInterval;
@@ -53,6 +59,7 @@ class _StudioShellState extends State<StudioShell> {
   List<TrackRecord> _tracks = const [];
   SonicDnaSummaryView? _dna;
   SetPlanView? _activePlan;
+  MixProjectModel? _activeProject;
   final Map<String, WaveformData> _waveforms = {};
   bool _ownsEngine = false;
 
@@ -84,6 +91,15 @@ class _StudioShellState extends State<StudioShell> {
       _lastDbRev = next.dbRevision;
       final rows = _engine.listTracks();
       final dna = _engine.getSonicDna();
+      _waveforms.clear();
+      for (final d in next.decks) {
+        if (d.loaded && d.trackId.isNotEmpty && !_waveforms.containsKey(d.trackId)) {
+          final wf = _engine.fetchWaveformMip0(d.trackId) ?? _engine.fetchWaveformMip1(d.trackId);
+          if (wf != null) {
+            _waveforms[d.trackId] = wf;
+          }
+        }
+      }
       if (mounted) {
         setState(() {
           _snapshot = next;
@@ -108,7 +124,7 @@ class _StudioShellState extends State<StudioShell> {
   void _loadToDeck(int deck, TrackRecord tr) {
     _engine.invoke({'cmd': 'load_deck', 'deck': deck, 'track_id': tr.trackId});
     if (!_waveforms.containsKey(tr.trackId)) {
-      final wf = _engine.fetchWaveformMip1(tr.trackId);
+      final wf = _engine.fetchWaveformMip0(tr.trackId) ?? _engine.fetchWaveformMip1(tr.trackId);
       if (wf != null) {
         _waveforms[tr.trackId] = wf;
       }
@@ -129,7 +145,9 @@ class _StudioShellState extends State<StudioShell> {
   Widget build(BuildContext context) {
     final audioLabel = !_snapshot.connected
         ? 'OFFLINE'
-        : (_snapshot.audioReady ? 'AUDIO LIVE' : (_snapshot.audioHeadless ? 'HEADLESS CLOCK' : 'AUDIO INIT'));
+        : (_snapshot.audioReady
+              ? 'AUDIO LIVE'
+              : (_snapshot.audioHeadless ? 'HEADLESS CLOCK' : 'AUDIO INIT'));
     final audioColor = !_snapshot.connected
         ? StudioColors.coral
         : (_snapshot.audioReady ? StudioColors.emerald : StudioColors.amber);
@@ -137,7 +155,7 @@ class _StudioShellState extends State<StudioShell> {
     return Scaffold(
       body: Column(
         children: [
-          // Top persistent studio transport bar
+          // Persistent top studio transport bar
           Container(
             height: 54,
             padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -147,7 +165,12 @@ class _StudioShellState extends State<StudioShell> {
             ),
             child: Row(
               children: [
-                Image.asset('assets/icon/dj_brain_icon.png', width: 26, height: 26, errorBuilder: (_, _, _) => const Icon(Icons.graphic_eq, color: StudioColors.cyan)),
+                Image.asset(
+                  'assets/icon/dj_brain_icon.png',
+                  width: 26,
+                  height: 26,
+                  errorBuilder: (_, _, _) => const Icon(Icons.graphic_eq, color: StudioColors.cyan),
+                ),
                 const SizedBox(width: 10),
                 const Text(
                   'DJ BRAIN STUDIO',
@@ -168,7 +191,12 @@ class _StudioShellState extends State<StudioShell> {
                   ),
                   child: Text(
                     audioLabel,
-                    style: TextStyle(color: audioColor, fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.5),
+                    style: TextStyle(
+                      color: audioColor,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.5,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 18),
@@ -206,7 +234,7 @@ class _StudioShellState extends State<StudioShell> {
             ),
           ),
 
-          // Main Rail + Active Workspace
+          // Main 6-Tab Rail + Active Workspace
           Expanded(
             child: Row(
               children: [
@@ -221,6 +249,11 @@ class _StudioShellState extends State<StudioShell> {
                       icon: Icon(Icons.tune_rounded),
                       selectedIcon: Icon(Icons.tune_rounded, color: StudioColors.cyan),
                       label: Text('Decks', style: TextStyle(fontSize: 10.5)),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.view_timeline_rounded),
+                      selectedIcon: Icon(Icons.view_timeline_rounded, color: StudioColors.cyan),
+                      label: Text('Timeline', style: TextStyle(fontSize: 10.5)),
                     ),
                     NavigationRailDestination(
                       icon: Icon(Icons.library_music_rounded),
@@ -255,6 +288,16 @@ class _StudioShellState extends State<StudioShell> {
                         tracks: _tracks,
                         waveforms: _waveforms,
                         onRefreshTracks: () => _refreshTracks(''),
+                        onLoadToDeck: _loadToDeck,
+                      ),
+                      ArrangementTimelineView(
+                        engine: _engine,
+                        snapshot: _snapshot,
+                        tracks: _tracks,
+                        project: _activeProject ?? _activePlan?.project,
+                        onProjectChanged: (proj) {
+                          setState(() => _activeProject = proj);
+                        },
                       ),
                       LibraryView(
                         engine: _engine,
@@ -272,8 +315,18 @@ class _StudioShellState extends State<StudioShell> {
                       ArchitectView(
                         engine: _engine,
                         tracks: _tracks,
-                        onPlanReady: (plan) => setState(() => _activePlan = plan),
+                        onPlanReady: (plan) => setState(() {
+                          _activePlan = plan;
+                          _activeProject = plan.project;
+                        }),
                         onLoadToDeck: _loadToDeck,
+                        onOpenInTimeline: () {
+                          final p = _activeProject ?? _activePlan?.project;
+                          if (p != null) {
+                            _engine.invoke({'cmd': 'timeline_load', 'project': p.toJson()});
+                          }
+                          setState(() => _tab = 1);
+                        },
                       ),
                       ExportMcpView(
                         engine: _engine,

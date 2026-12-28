@@ -48,6 +48,10 @@ pub struct TrackSummary {
     pub mtime_unix: i64,
     pub duration_sec: f64,
     pub bpm: f64,
+    #[serde(default)]
+    pub first_beat_sec: f64,
+    #[serde(default)]
+    pub first_downbeat_sec: f64,
     pub camelot_key: String,
     pub sub_root_note: String,
     pub energy_score: f64,
@@ -119,6 +123,9 @@ pub struct AutoPoint {
     pub clip_t_sec: f64,
     pub param: String,
     pub value: f64,
+    /// FL Studio-style curve tension in `-1.0..=1.0` (`0.0` = linear).
+    #[serde(default)]
+    pub tension: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

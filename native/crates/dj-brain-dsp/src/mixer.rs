@@ -110,8 +110,9 @@ pub struct AuditionResult {
     pub verdict: String,
 }
 
-/// Two-stage double-drop auditor: tempo stretch B -> A, then sweep ±15 ms sub-phase alignment.
-pub fn audition_merge(
+/// Two-stage double-drop auditor returning both metrics and playable stereo PCM at `out_sr`.
+#[allow(clippy::too_many_arguments)]
+pub fn audition_merge_with_preview(
     path_a: &Path,
     path_b: &Path,
     start_a_sec: f64,
@@ -119,7 +120,8 @@ pub fn audition_merge(
     bpm_a: f64,
     bpm_b: f64,
     bars: u32,
-) -> Result<AuditionResult, crate::decoder::DecodeError> {
+    out_sr: u32,
+) -> Result<(AuditionResult, Vec<f32>), crate::decoder::DecodeError> {
     let a = decode_stereo_f32(path_a)?;
     let b = decode_stereo_f32(path_b)?;
     let sr = 44100u32;
@@ -145,7 +147,6 @@ pub fn audition_merge(
         return Err(crate::decoder::DecodeError::Empty);
     }
 
-    // Extract low-band (<120Hz) and mid-band (~300-3kHz) mono signals.
     let mut lpf_a = Biquad::lpf_rbj(sr as f64, 120.0, 0.707);
     let mut lpf_b = Biquad::lpf_rbj(sr as f64, 120.0, 0.707);
     let mut hpf_a = Biquad::hpf_rbj(sr as f64, 300.0, 0.707);
@@ -163,7 +164,6 @@ pub fn audition_merge(
         mid_b.push(hpf_b.process(mb));
     }
 
-    // Sweep -15 ms .. +15 ms in 1 ms steps.
     let ms_samples = (sr / 1000) as isize;
     let mut best_ms = 0i32;
     let mut best_corr = -2.0_f64;
@@ -195,6 +195,21 @@ pub fn audition_merge(
         }
     }
 
+    // Build summed preview buffer aligned at optimal sub-phase offset.
+    let shift_frames = best_ms as isize * ms_samples;
+    let mut preview = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let j = (i as isize + shift_frames).clamp(0, n as isize - 1) as usize;
+        preview.push((seg_a[i * 2] * 0.55 + seg_b[j * 2] * 0.55).clamp(-1.0, 1.0));
+        preview.push((seg_a[i * 2 + 1] * 0.55 + seg_b[j * 2 + 1] * 0.55).clamp(-1.0, 1.0));
+    }
+    apply_limiter(&mut preview, -1.0);
+    let preview_out = if out_sr != sr {
+        resample_stereo(&preview, sr, out_sr)
+    } else {
+        preview
+    };
+
     let sub_score = (best_corr * 0.5 + 0.5).clamp(0.0, 1.0);
     let mid_clear = (1.0 - best_mid_clash).clamp(0.0, 1.0);
     let rating = ((0.58 * sub_score + 0.42 * mid_clear) * 100.0).clamp(0.0, 100.0);
@@ -205,7 +220,7 @@ pub fn audition_merge(
     } else {
         "Muddy Overlap — Cut Bass"
     };
-    Ok(AuditionResult {
+    let result = AuditionResult {
         track_a: path_a.to_string_lossy().into_owned(),
         track_b: path_b.to_string_lossy().into_owned(),
         bars,
@@ -215,10 +230,50 @@ pub fn audition_merge(
         mid_clash_ratio: (best_mid_clash * 1000.0).round() / 1000.0,
         rating_0_100: (rating * 10.0).round() / 10.0,
         verdict: verdict.to_string(),
-    })
+    };
+    Ok((result, preview_out))
 }
 
-/// Render a `MixProject v1` offline into a 16-bit stereo WAV using WSOLA + limiter.
+/// Two-stage double-drop auditor: tempo stretch B -> A, then sweep ±15 ms sub-phase alignment.
+pub fn audition_merge(
+    path_a: &Path,
+    path_b: &Path,
+    start_a_sec: f64,
+    start_b_sec: f64,
+    bpm_a: f64,
+    bpm_b: f64,
+    bars: u32,
+) -> Result<AuditionResult, crate::decoder::DecodeError> {
+    audition_merge_with_preview(path_a, path_b, start_a_sec, start_b_sec, bpm_a, bpm_b, bars, 44100)
+        .map(|(res, _)| res)
+}
+
+fn eval_auto_tension(points: &[dj_brain_core::AutoPoint], clip_t_sec: f64, default_val: f64) -> f64 {
+    if points.is_empty() {
+        return default_val;
+    }
+    if clip_t_sec <= points[0].clip_t_sec {
+        return points[0].value;
+    }
+    for pair in points.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        if clip_t_sec <= b.clip_t_sec {
+            let span = (b.clip_t_sec - a.clip_t_sec).max(1e-9);
+            let u = ((clip_t_sec - a.clip_t_sec) / span).clamp(0.0, 1.0);
+            let tension = a.tension.clamp(-1.0, 1.0);
+            let curved = if tension.abs() < 1e-4 {
+                u
+            } else {
+                u.powf(2.0_f64.powf(tension * 3.0))
+            };
+            return a.value + curved * (b.value - a.value);
+        }
+    }
+    points.last().map(|p| p.value).unwrap_or(default_val)
+}
+
+/// Render a `MixProject v1` offline into a 16-bit stereo WAV using WSOLA, automation tension curves, and limiter.
 pub fn render_mix_project<F>(
     project: &MixProject,
     library_root: &Path,
@@ -267,20 +322,80 @@ where
         let clip_frames = stretched.len() / 2;
         let fade_frames = (sr as usize * 3).min(clip_frames / 3).max(1);
 
+        let mut gain_lane: Vec<dj_brain_core::AutoPoint> = clip
+            .automation
+            .iter()
+            .filter(|p| p.param == "gain_db")
+            .cloned()
+            .collect();
+        let mut low_lane: Vec<dj_brain_core::AutoPoint> = clip
+            .automation
+            .iter()
+            .filter(|p| p.param == "eq_low_db")
+            .cloned()
+            .collect();
+        let mut hpf_lane: Vec<dj_brain_core::AutoPoint> = clip
+            .automation
+            .iter()
+            .filter(|p| p.param == "hpf_hz")
+            .cloned()
+            .collect();
+        gain_lane.sort_by(|a, b| a.clip_t_sec.total_cmp(&b.clip_t_sec));
+        low_lane.sort_by(|a, b| a.clip_t_sec.total_cmp(&b.clip_t_sec));
+        hpf_lane.sort_by(|a, b| a.clip_t_sec.total_cmp(&b.clip_t_sec));
+
+        let mut low_l = Biquad::identity();
+        let mut low_r = Biquad::identity();
+        let mut hpf_l = Biquad::identity();
+        let mut hpf_r = Biquad::identity();
+        let inv_sr = 1.0 / sr.max(1) as f64;
+
         for i in 0..clip_frames {
             let di = dst_start + i;
             if di >= total_frames {
                 break;
             }
-            let env = if i < fade_frames {
+            let clip_t = i as f64 * inv_sr;
+            if (i & 63) == 0 {
+                if !low_lane.is_empty() {
+                    let lo_db = eval_auto_tension(&low_lane, clip_t, 0.0).clamp(-24.0, 12.0);
+                    let f = Biquad::low_shelf_rbj(sr as f64, 220.0, lo_db, 0.707);
+                    low_l.copy_coeffs_from(&f);
+                    low_r.copy_coeffs_from(&f);
+                }
+                if !hpf_lane.is_empty() {
+                    let hz = eval_auto_tension(&hpf_lane, clip_t, 20.0);
+                    let f = if hz <= 25.0 {
+                        Biquad::identity()
+                    } else {
+                        Biquad::hpf_rbj(sr as f64, hz.clamp(25.0, 12_000.0), 0.707)
+                    };
+                    hpf_l.copy_coeffs_from(&f);
+                    hpf_r.copy_coeffs_from(&f);
+                }
+            }
+            let env = if !gain_lane.is_empty() {
+                let db = eval_auto_tension(&gain_lane, clip_t, 0.0).clamp(-48.0, 12.0);
+                10.0_f64.powf(db / 20.0) as f32
+            } else if i < fade_frames {
                 i as f32 / fade_frames as f32
             } else if i + fade_frames > clip_frames {
                 (clip_frames - i) as f32 / fade_frames as f32
             } else {
                 1.0
             };
-            mix[di * 2] += stretched[i * 2] * env;
-            mix[di * 2 + 1] += stretched[i * 2 + 1] * env;
+            let mut l = stretched[i * 2] as f64;
+            let mut r = stretched[i * 2 + 1] as f64;
+            if !low_lane.is_empty() {
+                l = low_l.process(l);
+                r = low_r.process(r);
+            }
+            if !hpf_lane.is_empty() {
+                l = hpf_l.process(l);
+                r = hpf_r.process(r);
+            }
+            mix[di * 2] += l as f32 * env;
+            mix[di * 2 + 1] += r as f32 * env;
         }
         on_progress(((idx + 1) as f32 / n_clips as f32) * 90.0);
     }
